@@ -1262,10 +1262,11 @@ describe('OAuth 2.1 para claude.ai', () => {
 		await expect(new OAuthService({ backchannelRetryDelaysMs: [], stateDir, fetch: oauthFetch() }).ensureReady()).resolves.toBeUndefined();
 	});
 
-	it('una solicitud o un código con un redirect que ya no se admite se descarta al cargar, y lo demás sigue', async () => {
+	it('una solicitud o un código con un redirect que ya no se admite se da por caducado al cargar, y lo demás sigue', async () => {
 		// Lo que deja en el almacén una regla de redirect anterior más laxa (o
 		// una alteración): antes invalidaba el almacén entero y tumbaba el
-		// OAuth de todos; ahora solo sale ese pendiente, con su línea en el log.
+		// OAuth de todos; ahora ese pendiente sale por la vía de la caducidad,
+		// con su línea en el log.
 		const credentials = [CREDENTIAL_ID, '33333333-3333-4333-8333-333333333333'];
 		let exchanges = 0;
 		const issuing = oauthFetch({
@@ -1301,7 +1302,7 @@ describe('OAuth 2.1 para claude.ai', () => {
 		});
 		try {
 			await expect(reloaded.ensureReady()).resolves.toBeUndefined();
-			const logged = errors.mock.calls.map((call) => String(call[0])).filter((line) => line.includes('descartado un pendiente'));
+			const logged = errors.mock.calls.map((call) => String(call[0])).filter((line) => line.includes('dado por caducado'));
 			expect(logged).toHaveLength(2);
 			expect(logged[0]).toContain('(solicitud)');
 			expect(logged[1]).toContain('(código)');
@@ -1312,10 +1313,12 @@ describe('OAuth 2.1 para claude.ai', () => {
 		} finally {
 			errors.mockRestore();
 		}
-		// La credencial upstream del código descartado se revoca, como la de un
-		// código caducado; el grant no se toca y su token sigue valiendo.
+		// El arranque (`ensureReady`) pasa el housekeeping: el código, ya
+		// caducado, sale como cualquier otro y su credencial upstream se revoca.
+		// El grant no se toca y su token sigue valiendo.
 		expect(backchannelPaths).toEqual(['revoke']);
 		expect(await reloaded.resolveAccessToken(String(tokens.access_token))).toBe(UPSTREAM_TOKEN);
+		// Ni con el redirect alterado ni con el bueno sale un token.
 		const reloadedBase = await listen(reloaded);
 		for (const redirectUri of ['https://evil.example/callback', OAUTH_CALLBACK]) {
 			const exchange = await fetch(`${reloadedBase}/token`, {
@@ -3577,6 +3580,52 @@ describe('registro dinámico restringido: Mistral Vibe y el client público de V
 		expect(stored.registeredClients.some((client) => client.clientId === oldestId)).toBe(false);
 		const evicted = await beginAuthorization(cappedBase, { client_id: oldestId, redirect_uri: VIBE_REDIRECT });
 		expect(evicted.status).toBe(400);
+	});
+
+	it('expulsar al registro más antiguo retira también sus solicitudes y códigos pendientes', async () => {
+		// Sin esto el almacén se escribía (y se cacheaba) con pendientes de un
+		// cliente que ya no existe: los descartaba la siguiente lectura, sin
+		// revocar la credencial del código ni su refresh de Sumego.
+		const dir = await newStateDir();
+		const firstBase = await listen(new OAuthService({ backchannelRetryDelaysMs: [], stateDir: dir, fetch: echoClientIdFetch() }));
+		const oldest = (await (await registerClient(firstBase, vibeRegistration())).json()) as Record<string, unknown>;
+		const oldestId = oldest.client_id as string;
+		await authorizeWith(firstBase, oldestId, VIBE_REDIRECT);
+		expect((await beginAuthorization(firstBase, { client_id: oldestId, redirect_uri: VIBE_REDIRECT })).status).toBe(302);
+		const storePath = join(dir, 'oauth-store.json');
+		const before = JSON.parse(await readFile(storePath, 'utf8')) as {
+			registeredClients: Array<Record<string, unknown>>;
+			authorizationCodes: Array<{ clientId: string; credentialId: string }>;
+			authorizationRequests: Array<{ clientId: string }>;
+		};
+		expect(before.authorizationCodes.map((code) => code.clientId)).toEqual([oldestId]);
+		expect(before.authorizationRequests.map((item) => item.clientId)).toEqual([oldestId]);
+		const codeCredential = before.authorizationCodes[0]!.credentialId;
+		// El almacén, lleno detrás del registro más antiguo.
+		before.registeredClients.push(...Array.from({ length: 255 }, (_, index) => {
+			const suffix = index.toString(36);
+			return {
+				clientId: `lm_cl_${'C'.repeat(43 - suffix.length)}${suffix}`,
+				clientName: 'Mistral Vibe',
+				redirectUris: [VIBE_REDIRECT],
+				createdAt: Date.now(),
+				expiresAt: Date.now() + 86_400_000
+			};
+		}));
+		await writeFile(storePath, JSON.stringify(before), { mode: 0o600 });
+
+		const cappedBase = await listen(new OAuthService({ backchannelRetryDelaysMs: [], stateDir: dir, fetch: echoClientIdFetch() }));
+		expect((await registerClient(cappedBase, vibeRegistration())).status).toBe(201);
+		const after = JSON.parse(await readFile(storePath, 'utf8')) as {
+			registeredClients: Array<{ clientId: string }>;
+			authorizationCodes: unknown[];
+			authorizationRequests: unknown[];
+			revocationOutbox: Array<{ credentialId: string }>;
+		};
+		expect(after.registeredClients.some((client) => client.clientId === oldestId)).toBe(false);
+		expect(after.authorizationCodes).toEqual([]);
+		expect(after.authorizationRequests).toEqual([]);
+		expect(after.revocationOutbox.map((item) => item.credentialId)).toEqual([codeCredential]);
 	});
 
 	const LE_CHAT_REDIRECT = 'https://callback.mistral.ai/v1/integrations_auth/oauth2_callback';

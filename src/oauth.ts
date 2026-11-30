@@ -1451,8 +1451,8 @@ function validEncryptedValue(value: unknown): value is EncryptedValue {
 
 /**
  * Revocación, para la outbox, de la credencial upstream de un código que sale
- * del almacén sin canjearse (caducado, de un registro DCR caducado o con un
- * redirect que ya no se admite). Quien la encola decide `queuedAt`.
+ * del almacén sin canjearse (caducado, retirado, de un registro DCR que ya no
+ * está o de una sesión de Sumego cerrada). Quien la encola decide `queuedAt`.
  */
 function codeRevocation(code: StoredAuthorizationCode): RevocationOutboxItem {
 	return {
@@ -1466,32 +1466,63 @@ function codeRevocation(code: StoredAuthorizationCode): RevocationOutboxItem {
 }
 
 /**
- * Separa los pendientes (solicitudes, 10 min; códigos, 5 min) cuyo redirect
- * ya no admite la regla vigente (`validStoredRedirect`): los guardó una regla
- * anterior más laxa. Se descartan en vez de invalidar el almacén entero, que
- * dejaría caído el OAuth de todos por algo que caducaría en minutos. Cada
- * descarte deja una línea en el log con el `client_id` y nada más del cliente
- * (ni el redirect). Los grants y los refresh tokens no pasan por aquí: no
- * guardan redirect y siguen fallando cerrado. Un `client_id` imposible sigue
+ * Saca del almacén estos códigos sin canjear y encola la revocación de su
+ * credencial upstream (una por credencial). Su refresh de Sumego y su huella
+ * de notas los retira `mutateStore` después de escribir, al ver que ya no
+ * están: por eso solo se llama DENTRO de un mutador.
+ */
+function retireCodes(store: OAuthStore, codes: readonly StoredAuthorizationCode[], now: number): void {
+	for (const code of codes) {
+		if (!store.revocationOutbox.some((item) => item.credentialId === code.credentialId)) {
+			store.revocationOutbox.push({ ...codeRevocation(code), queuedAt: now });
+		}
+	}
+	const retired = new Set(codes.map((code) => code.codeHash));
+	store.authorizationCodes = store.authorizationCodes.filter((code) => !retired.has(code.codeHash));
+}
+
+/**
+ * Retira las solicitudes y los códigos pendientes de unos clientes DCR que
+ * salen del almacén (registro caducado o expulsado por el tope). No pueden
+ * quedar colgando: su redirect solo se valida contra un registro que ya no
+ * existe. Sus códigos se tratan como los caducados (`retireCodes`); los
+ * grants no se tocan: no guardan redirect y el registro no autentica a nadie
+ * (el refresh y el backchannel, sí). Solo DENTRO de un mutador.
+ */
+function retirePendingsOfClients(store: OAuthStore, clientIds: ReadonlySet<string>, now: number): void {
+	if (clientIds.size === 0) return;
+	store.authorizationRequests = store.authorizationRequests.filter((item) => !clientIds.has(item.clientId));
+	retireCodes(store, store.authorizationCodes.filter((item) => clientIds.has(item.clientId)), now);
+}
+
+/**
+ * Da por caducados los pendientes (solicitudes, 10 min; códigos, 5 min) cuyo
+ * redirect ya no admite la regla vigente (`validStoredRedirect`): los guardó
+ * una regla anterior más laxa, o un cliente DCR que ya no está. No invalida el
+ * almacén entero, que dejaría caído el OAuth de todos por algo que caducaría
+ * en minutos, ni los quita: devuelve una COPIA con `expiresAt: 0` (sin tocar
+ * `items`, porque `mutateStore` usa `normalizeStore` también para validar lo
+ * que escribe). Así salen por la vía de la caducidad: todo el que lee un
+ * pendiente lo rechaza por caducado, y el housekeeping de `mutateStore` los
+ * retira con su outbox, su refresh de Sumego y su huella de notas. Cada uno
+ * deja una línea en el log con el `client_id` y nada más del cliente (ni el
+ * redirect). Los grants y los refresh tokens no pasan por aquí: no guardan
+ * redirect y siguen fallando cerrado. Un `client_id` imposible sigue
  * lanzando: eso es corrupción, no una regla que cambió.
  */
-function partitionByAdmittedRedirect<T extends { clientId: string; redirectUri: string }>(
+function expireStaleRedirects<T extends { clientId: string; redirectUri: string; expiresAt: number }>(
 	items: readonly T[],
 	registeredClients: readonly RegisteredClient[],
 	kind: 'solicitud' | 'código'
-): { admitted: T[]; stale: T[] } {
-	const admitted: T[] = [];
-	const stale: T[] = [];
-	for (const item of items) {
-		(validStoredRedirect(item.clientId, item.redirectUri, registeredClients) ? admitted : stale).push(item);
-	}
-	for (const item of stale) {
+): T[] {
+	return items.map((item) => {
+		if (validStoredRedirect(item.clientId, item.redirectUri, registeredClients)) return item;
 		console.error(
-			`[lumbre-mcp-oauth] almacén: descartado un pendiente (${kind}), su redirect_uri ya no se admite ` +
+			`[lumbre-mcp-oauth] almacén: pendiente (${kind}) dado por caducado, su redirect_uri ya no se admite ` +
 				`(client_id ${item.clientId.slice(0, 200)})`
 		);
-	}
-	return { admitted, stale };
+		return { ...item, expiresAt: 0 };
+	});
 }
 
 function normalizeStore(value: unknown): OAuthStore {
@@ -1636,7 +1667,7 @@ function normalizeStore(value: unknown): OAuthStore {
 		}
 		return item as StoredAuthorizationRequest;
 	});
-	const authorizationRequests = partitionByAdmittedRedirect(parsedRequests, registeredClients, 'solicitud').admitted;
+	const authorizationRequests = expireStaleRedirects(parsedRequests, registeredClients, 'solicitud');
 	if (
 		authorizationRequests.length > MAX_PENDING_ITEMS ||
 		new Set(authorizationRequests.map((item) => item.requestId)).size !== authorizationRequests.length
@@ -1666,8 +1697,8 @@ function normalizeStore(value: unknown): OAuthStore {
 		}
 		return item as StoredAuthorizationCode;
 	});
-	const { admitted: authorizationCodes, stale: staleCodes } = partitionByAdmittedRedirect(parsedCodes, registeredClients, 'código');
-	const parsedOutbox = raw.revocationOutbox.map((value): RevocationOutboxItem => {
+	const authorizationCodes = expireStaleRedirects(parsedCodes, registeredClients, 'código');
+	const revocationOutbox = raw.revocationOutbox.map((value): RevocationOutboxItem => {
 		if (!value || typeof value !== 'object') throw new Error('outbox OAuth inválida');
 		const item = value as Partial<RevocationOutboxItem>;
 		if (
@@ -1687,13 +1718,6 @@ function normalizeStore(value: unknown): OAuthStore {
 		}
 		return item as RevocationOutboxItem;
 	});
-	// La credencial upstream de un código descartado se revoca como la de uno
-	// caducado; sin `queuedAt`, la sella la primera poda.
-	const queuedCredentials = new Set(parsedOutbox.map((item) => item.credentialId));
-	const revocationOutbox = [
-		...parsedOutbox,
-		...staleCodes.filter((code) => !queuedCredentials.has(code.credentialId)).map(codeRevocation)
-	];
 	const redeemedCodes = ((raw.redeemedCodes ?? []) as unknown[]).map((value): RedeemedCode => {
 		if (!value || typeof value !== 'object') throw new Error('código canjeado OAuth inválido');
 		const item = value as Partial<RedeemedCode>;
@@ -3265,7 +3289,9 @@ export class OAuthService {
 			expiresAt: now + REGISTERED_CLIENT_TTL_MS
 		};
 		await this.mutateStore((store) => {
-			while (store.registeredClients.length >= MAX_REGISTERED_CLIENTS) store.registeredClients.shift();
+			const evicted = new Set<string>();
+			while (store.registeredClients.length >= MAX_REGISTERED_CLIENTS) evicted.add(store.registeredClients.shift()!.clientId);
+			retirePendingsOfClients(store, evicted, now);
 			store.registeredClients.push(client);
 			return true;
 		});
@@ -4646,15 +4672,9 @@ export class OAuthService {
 					housekeeping = true;
 				}
 				const expiredCodes = store.authorizationCodes.filter((code) => code.expiresAt <= now);
-				for (const code of expiredCodes) {
-					if (!store.revocationOutbox.some((item) => item.credentialId === code.credentialId)) {
-						store.revocationOutbox.push({ ...codeRevocation(code), queuedAt: now });
-					}
-					housekeeping = true;
-				}
 				if (expiredCodes.length > 0) {
-					const expiredHashes = new Set(expiredCodes.map((code) => code.codeHash));
-					store.authorizationCodes = store.authorizationCodes.filter((code) => !expiredHashes.has(code.codeHash));
+					retireCodes(store, expiredCodes, now);
+					housekeeping = true;
 				}
 				const usedBefore = store.usedRefreshTokens.length;
 				store.usedRefreshTokens = store.usedRefreshTokens.filter((item) => item.expiresAt > now);
@@ -4671,30 +4691,10 @@ export class OAuthService {
 					store.registeredClients.filter((client) => client.expiresAt <= now).map((client) => client.clientId)
 				);
 				if (expiredClientIds.size > 0) {
-					// Los pendientes de un registro caducado no pueden quedar
-					// colgando: `normalizeStore` valida el redirect de
-					// solicitudes y códigos contra la lista de registrados, así
-					// que se retiran aquí, en el MISMO mutador. Sus códigos se
-					// tratan como los caducados (revocación en la outbox y
-					// fuera); los grants no tocan nada: no guardan redirect y el
-					// registro no autentica a nadie (el refresh y el
-					// backchannel, sí).
+					// En el MISMO mutador que la poda del registro: ver
+					// `retirePendingsOfClients`.
 					store.registeredClients = store.registeredClients.filter((client) => client.expiresAt > now);
-					store.authorizationRequests = store.authorizationRequests.filter(
-						(item) => !isRegisteredClientId(item.clientId) || !expiredClientIds.has(item.clientId)
-					);
-					const orphanCodes = store.authorizationCodes.filter(
-						(item) => isRegisteredClientId(item.clientId) && expiredClientIds.has(item.clientId)
-					);
-					for (const code of orphanCodes) {
-						if (!store.revocationOutbox.some((item) => item.credentialId === code.credentialId)) {
-							store.revocationOutbox.push({ ...codeRevocation(code), queuedAt: now });
-						}
-					}
-					if (orphanCodes.length > 0) {
-						const orphanHashes = new Set(orphanCodes.map((code) => code.codeHash));
-						store.authorizationCodes = store.authorizationCodes.filter((code) => !orphanHashes.has(code.codeHash));
-					}
+					retirePendingsOfClients(store, expiredClientIds, now);
 				}
 				housekeeping ||=
 					usedBefore !== store.usedRefreshTokens.length ||

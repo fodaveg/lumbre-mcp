@@ -1,5 +1,5 @@
 import { createHash, createHmac, generateKeyPairSync, randomUUID, sign, type KeyObject } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -1534,6 +1534,38 @@ describe('la sesión de Sumego se comprueba cada hora en el refresh (M1)', () =>
 		await h.service.whenWritesSettled();
 		expect(h.idp.revokedRefresh).toEqual([]);
 		expect(await h.service.resolveAccessToken(session.access)).toBeUndefined();
+	});
+
+	it('un código dado por caducado al cargar por su redirect revoca también su refresh en Sumego', async () => {
+		// `normalizeStore` lo da por caducado por un redirect que la regla
+		// vigente ya no admite; sale por la vía de la caducidad, así que
+		// `mutateStore` lo ve antes de retirarlo y revoca su refresh de Sumego.
+		const h = await harness();
+		const page = await reachConsent(h);
+		const refresh = h.idp.liveRefreshOf(ANA)!;
+		expect((await consent(h, { request: page.request, csrf: page.csrf, decision: 'allow' }, page.cookie)).status).toBe(302);
+		await h.service.whenWritesSettled();
+		const storePath = join(h.stateDir, 'oauth-store.json');
+		const store = JSON.parse(await readFile(storePath, 'utf8')) as {
+			authorizationCodes: Array<{ redirectUri: string; sumegoRefresh?: unknown }>;
+		};
+		expect(store.authorizationCodes).toHaveLength(1);
+		expect(store.authorizationCodes[0]!.sumegoRefresh).toBeDefined();
+		store.authorizationCodes[0]!.redirectUri = 'https://evil.example/callback';
+		await writeFile(storePath, JSON.stringify(store), { mode: 0o600 });
+
+		const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+		try {
+			// El arranque pasa el housekeeping, que retira el código caducado.
+			const reloaded = serviceFor(h, h.stateDir, SUMEGO_LOGIN);
+			await expect(reloaded.ensureReady()).resolves.toBeUndefined();
+			await reloaded.whenWritesSettled();
+		} finally {
+			errors.mockRestore();
+		}
+		expect(h.idp.revokedRefresh).toEqual([refresh]);
+		const persisted = JSON.parse(await readFile(storePath, 'utf8')) as { authorizationCodes: unknown[] };
+		expect(persisted.authorizationCodes).toEqual([]);
 	});
 
 	it('«Cancelar» revoca en Sumego el refresh que ya no va a usar nadie', async () => {
