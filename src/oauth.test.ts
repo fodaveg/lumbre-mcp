@@ -1262,28 +1262,81 @@ describe('OAuth 2.1 para claude.ai', () => {
 		await expect(new OAuthService({ backchannelRetryDelaysMs: [], stateDir, fetch: oauthFetch() }).ensureReady()).resolves.toBeUndefined();
 	});
 
-	it('readiness rechaza redirects alterados en pending/code sin tocar backchannel', async () => {
-		for (const kind of ['pending', 'code'] as const) {
-			const stateDir = await newStateDir();
-			const baseUrl = await listen(new OAuthService({ backchannelRetryDelaysMs: [], stateDir, fetch: oauthFetch() }));
-			if (kind === 'pending') await beginAuthorization(baseUrl);
-			else await authorize(baseUrl);
-			const storePath = join(stateDir, 'oauth-store.json');
-			const store = JSON.parse(await readFile(storePath, 'utf8')) as {
-				authorizationRequests: Array<{ redirectUri: string }>;
-				authorizationCodes: Array<{ redirectUri: string }>;
-			};
-			if (kind === 'pending') store.authorizationRequests[0]!.redirectUri = 'https://evil.example/callback';
-			else store.authorizationCodes[0]!.redirectUri = 'https://evil.example/callback';
-			await writeFile(storePath, JSON.stringify(store), { mode: 0o600 });
-			let backchannelCalls = 0;
-			const tampered = new OAuthService({ backchannelRetryDelaysMs: [],
-				stateDir,
-				fetch: oauthFetch({ onBackchannel: () => { backchannelCalls += 1; } })
-			});
-			await expect(tampered.ensureReady()).rejects.toThrow(/autorización OAuth inválida|código OAuth inválido/);
-			expect(backchannelCalls).toBe(0);
+	it('una solicitud o un código con un redirect que ya no se admite se descarta al cargar, y lo demás sigue', async () => {
+		// Lo que deja en el almacén una regla de redirect anterior más laxa (o
+		// una alteración): antes invalidaba el almacén entero y tumbaba el
+		// OAuth de todos; ahora solo sale ese pendiente, con su línea en el log.
+		const credentials = [CREDENTIAL_ID, '33333333-3333-4333-8333-333333333333'];
+		let exchanges = 0;
+		const issuing = oauthFetch({
+			exchangeBody: () => ({
+				credentialId: credentials[exchanges++],
+				accessToken: UPSTREAM_TOKEN,
+				tokenType: 'Bearer',
+				resource: OAUTH_RESOURCE,
+				scope: OAUTH_SCOPE
+			})
+		});
+		const stateDir = await newStateDir();
+		const baseUrl = await listen(new OAuthService({ backchannelRetryDelaysMs: [], stateDir, fetch: issuing }));
+		const tokens = await exchangeCode(baseUrl, (await authorize(baseUrl)).code);
+		const { code: staleCode } = await authorize(baseUrl);
+		expect((await beginAuthorization(baseUrl)).status).toBe(302);
+		const storePath = join(stateDir, 'oauth-store.json');
+		const store = JSON.parse(await readFile(storePath, 'utf8')) as {
+			authorizationRequests: Array<{ redirectUri: string }>;
+			authorizationCodes: Array<{ redirectUri: string }>;
+		};
+		expect(store.authorizationRequests).toHaveLength(1);
+		expect(store.authorizationCodes).toHaveLength(1);
+		store.authorizationRequests[0]!.redirectUri = 'https://evil.example/callback';
+		store.authorizationCodes[0]!.redirectUri = 'https://evil.example/callback';
+		await writeFile(storePath, JSON.stringify(store), { mode: 0o600 });
+
+		const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+		const backchannelPaths: string[] = [];
+		const reloaded = new OAuthService({ backchannelRetryDelaysMs: [],
+			stateDir,
+			fetch: oauthFetch({ onBackchannel: (path) => { backchannelPaths.push(path); } })
+		});
+		try {
+			await expect(reloaded.ensureReady()).resolves.toBeUndefined();
+			const logged = errors.mock.calls.map((call) => String(call[0])).filter((line) => line.includes('descartado un pendiente'));
+			expect(logged).toHaveLength(2);
+			expect(logged[0]).toContain('(solicitud)');
+			expect(logged[1]).toContain('(código)');
+			for (const line of logged) {
+				expect(line).toContain(`client_id ${CLIENT_ID}`);
+				expect(line).not.toContain('evil.example');
+			}
+		} finally {
+			errors.mockRestore();
 		}
+		// La credencial upstream del código descartado se revoca, como la de un
+		// código caducado; el grant no se toca y su token sigue valiendo.
+		expect(backchannelPaths).toEqual(['revoke']);
+		expect(await reloaded.resolveAccessToken(String(tokens.access_token))).toBe(UPSTREAM_TOKEN);
+		const reloadedBase = await listen(reloaded);
+		for (const redirectUri of ['https://evil.example/callback', OAUTH_CALLBACK]) {
+			const exchange = await fetch(`${reloadedBase}/token`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/x-www-form-urlencoded' },
+				body: new URLSearchParams({
+					grant_type: 'authorization_code',
+					code: staleCode,
+					client_id: CLIENT_ID,
+					redirect_uri: redirectUri,
+					resource: OAUTH_RESOURCE,
+					code_verifier: VERIFIER
+				})
+			});
+			expect(exchange.status, redirectUri).toBe(400);
+		}
+		const persisted = JSON.parse(await readFile(storePath, 'utf8')) as Record<string, unknown[]>;
+		expect(persisted.authorizationRequests).toEqual([]);
+		expect(persisted.authorizationCodes).toEqual([]);
+		expect(persisted.revocationOutbox).toEqual([]);
+		expect(persisted.grants).toHaveLength(1);
 	});
 
 	it('readyz valida Host y deduplica/cachea comprobaciones concurrentes', async () => {

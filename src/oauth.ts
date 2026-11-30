@@ -1449,6 +1449,51 @@ function validEncryptedValue(value: unknown): value is EncryptedValue {
 	);
 }
 
+/**
+ * Revocación, para la outbox, de la credencial upstream de un código que sale
+ * del almacén sin canjearse (caducado, de un registro DCR caducado o con un
+ * redirect que ya no se admite). Quien la encola decide `queuedAt`.
+ */
+function codeRevocation(code: StoredAuthorizationCode): RevocationOutboxItem {
+	return {
+		provider: 'lumbre-web',
+		credentialId: code.credentialId,
+		clientId: code.clientId,
+		resource: code.resource,
+		scope: code.scope,
+		upstream: code.upstream
+	};
+}
+
+/**
+ * Separa los pendientes (solicitudes, 10 min; códigos, 5 min) cuyo redirect
+ * ya no admite la regla vigente (`validStoredRedirect`): los guardó una regla
+ * anterior más laxa. Se descartan en vez de invalidar el almacén entero, que
+ * dejaría caído el OAuth de todos por algo que caducaría en minutos. Cada
+ * descarte deja una línea en el log con el `client_id` y nada más del cliente
+ * (ni el redirect). Los grants y los refresh tokens no pasan por aquí: no
+ * guardan redirect y siguen fallando cerrado. Un `client_id` imposible sigue
+ * lanzando: eso es corrupción, no una regla que cambió.
+ */
+function partitionByAdmittedRedirect<T extends { clientId: string; redirectUri: string }>(
+	items: readonly T[],
+	registeredClients: readonly RegisteredClient[],
+	kind: 'solicitud' | 'código'
+): { admitted: T[]; stale: T[] } {
+	const admitted: T[] = [];
+	const stale: T[] = [];
+	for (const item of items) {
+		(validStoredRedirect(item.clientId, item.redirectUri, registeredClients) ? admitted : stale).push(item);
+	}
+	for (const item of stale) {
+		console.error(
+			`[lumbre-mcp-oauth] almacén: descartado un pendiente (${kind}), su redirect_uri ya no se admite ` +
+				`(client_id ${item.clientId.slice(0, 200)})`
+		);
+	}
+	return { admitted, stale };
+}
+
 function normalizeStore(value: unknown): OAuthStore {
 	if (!value || typeof value !== 'object') throw new Error('store OAuth inválido');
 	const raw = value as {
@@ -1566,7 +1611,7 @@ function normalizeStore(value: unknown): OAuthStore {
 	) {
 		throw new Error('store OAuth incoherente');
 	}
-	const authorizationRequests = raw.authorizationRequests.map((value): StoredAuthorizationRequest => {
+	const parsedRequests = raw.authorizationRequests.map((value): StoredAuthorizationRequest => {
 		if (!value || typeof value !== 'object') throw new Error('autorización OAuth inválida');
 		const item = value as Partial<StoredAuthorizationRequest>;
 		if (
@@ -1579,7 +1624,6 @@ function normalizeStore(value: unknown): OAuthStore {
 			item.clientName.length > 120 ||
 			typeof item.clientId !== 'string' ||
 			typeof item.redirectUri !== 'string' ||
-			!validStoredRedirect(item.clientId, item.redirectUri, registeredClients) ||
 			item.scope !== OAUTH_SCOPE ||
 			item.resource !== OAUTH_RESOURCE ||
 			typeof item.challenge !== 'string' ||
@@ -1592,13 +1636,14 @@ function normalizeStore(value: unknown): OAuthStore {
 		}
 		return item as StoredAuthorizationRequest;
 	});
+	const authorizationRequests = partitionByAdmittedRedirect(parsedRequests, registeredClients, 'solicitud').admitted;
 	if (
 		authorizationRequests.length > MAX_PENDING_ITEMS ||
 		new Set(authorizationRequests.map((item) => item.requestId)).size !== authorizationRequests.length
 	) {
 		throw new Error('store OAuth incoherente');
 	}
-	const authorizationCodes = raw.authorizationCodes.map((value): StoredAuthorizationCode => {
+	const parsedCodes = raw.authorizationCodes.map((value): StoredAuthorizationCode => {
 		if (!value || typeof value !== 'object') throw new Error('código OAuth inválido');
 		const item = value as Partial<StoredAuthorizationCode>;
 		if (
@@ -1607,7 +1652,6 @@ function normalizeStore(value: unknown): OAuthStore {
 			!isValidRequestId(item.credentialId) ||
 			typeof item.clientId !== 'string' ||
 			typeof item.redirectUri !== 'string' ||
-			!validStoredRedirect(item.clientId, item.redirectUri, registeredClients) ||
 			item.scope !== OAUTH_SCOPE ||
 			item.resource !== OAUTH_RESOURCE ||
 			typeof item.challenge !== 'string' ||
@@ -1622,7 +1666,8 @@ function normalizeStore(value: unknown): OAuthStore {
 		}
 		return item as StoredAuthorizationCode;
 	});
-	const revocationOutbox = raw.revocationOutbox.map((value): RevocationOutboxItem => {
+	const { admitted: authorizationCodes, stale: staleCodes } = partitionByAdmittedRedirect(parsedCodes, registeredClients, 'código');
+	const parsedOutbox = raw.revocationOutbox.map((value): RevocationOutboxItem => {
 		if (!value || typeof value !== 'object') throw new Error('outbox OAuth inválida');
 		const item = value as Partial<RevocationOutboxItem>;
 		if (
@@ -1642,6 +1687,13 @@ function normalizeStore(value: unknown): OAuthStore {
 		}
 		return item as RevocationOutboxItem;
 	});
+	// La credencial upstream de un código descartado se revoca como la de uno
+	// caducado; sin `queuedAt`, la sella la primera poda.
+	const queuedCredentials = new Set(parsedOutbox.map((item) => item.credentialId));
+	const revocationOutbox = [
+		...parsedOutbox,
+		...staleCodes.filter((code) => !queuedCredentials.has(code.credentialId)).map(codeRevocation)
+	];
 	const redeemedCodes = ((raw.redeemedCodes ?? []) as unknown[]).map((value): RedeemedCode => {
 		if (!value || typeof value !== 'object') throw new Error('código canjeado OAuth inválido');
 		const item = value as Partial<RedeemedCode>;
@@ -2973,15 +3025,7 @@ export class OAuthService {
 				}
 				for (const code of store.authorizationCodes.filter((item) => logoutMatches(item.sumego, claims))) {
 					if (!store.revocationOutbox.some((item) => item.credentialId === code.credentialId)) {
-						store.revocationOutbox.push({
-							provider: 'lumbre-web',
-							credentialId: code.credentialId,
-							clientId: code.clientId,
-							resource: code.resource,
-							scope: code.scope,
-							upstream: code.upstream,
-							queuedAt: now
-						});
+						store.revocationOutbox.push({ ...codeRevocation(code), queuedAt: now });
 					}
 					revoked.push(code.credentialId);
 				}
@@ -3295,15 +3339,7 @@ export class OAuthService {
 			if (!code) return false;
 			credentialId = code.credentialId;
 			if (!store.revocationOutbox.some((item) => item.credentialId === code.credentialId)) {
-				store.revocationOutbox.push({
-					provider: 'lumbre-web',
-					credentialId: code.credentialId,
-					clientId: code.clientId,
-					resource: code.resource,
-					scope: code.scope,
-					upstream: code.upstream,
-					queuedAt: this.now()
-				});
+				store.revocationOutbox.push({ ...codeRevocation(code), queuedAt: this.now() });
 			}
 			store.authorizationCodes = store.authorizationCodes.filter((item) => !matchesHash(item.codeHash, codeHash));
 			return true;
@@ -4612,10 +4648,7 @@ export class OAuthService {
 				const expiredCodes = store.authorizationCodes.filter((code) => code.expiresAt <= now);
 				for (const code of expiredCodes) {
 					if (!store.revocationOutbox.some((item) => item.credentialId === code.credentialId)) {
-						store.revocationOutbox.push({
-							provider: 'lumbre-web', credentialId: code.credentialId, clientId: code.clientId,
-							resource: code.resource, scope: code.scope, upstream: code.upstream, queuedAt: now
-						});
+						store.revocationOutbox.push({ ...codeRevocation(code), queuedAt: now });
 					}
 					housekeeping = true;
 				}
@@ -4655,10 +4688,7 @@ export class OAuthService {
 					);
 					for (const code of orphanCodes) {
 						if (!store.revocationOutbox.some((item) => item.credentialId === code.credentialId)) {
-							store.revocationOutbox.push({
-								provider: 'lumbre-web', credentialId: code.credentialId, clientId: code.clientId,
-								resource: code.resource, scope: code.scope, upstream: code.upstream, queuedAt: now
-							});
+							store.revocationOutbox.push({ ...codeRevocation(code), queuedAt: now });
 						}
 					}
 					if (orphanCodes.length > 0) {
