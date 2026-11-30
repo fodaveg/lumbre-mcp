@@ -1297,9 +1297,13 @@ vienen, tienen que ser exactamente esos o la respuesta es `invalid_grant`. El
 `client_id` sí es obligatorio y tiene que ser el de la familia. Mistral Vibe
 refresca sin `resource` (el SDK `mcp` de Python solo lo añade cuando ha
 descubierto la metadata en ese mismo proceso). Los callbacks se validan contra la identidad del cliente: el
-callback oficial de claude.ai y el loopback efímero issuer-bound de Codex. Hay
+callback oficial de claude.ai, el loopback efímero issuer-bound de Codex y,
+para Claude Code (el CLI, `client_id`
+`https://claude.ai/oauth/claude-code-client-metadata`), `http://localhost` o
+`http://127.0.0.1` con puerto libre y path `/callback`, cada host solo consigo
+mismo (la misma regla que hebra-mcp). Hay
 tres clases de `client_id`, y las tres exigen cliente público con PKCE:
-claude.ai y Codex traen un documento de metadata de cliente (CIMD alojado en
+claude.ai, Claude Code y Codex traen un documento de metadata de cliente (CIMD alojado en
 su propio dominio, sin registro dinámico); Mistral Vibe se registra por DCR
 (RFC 7591, `POST /register`) restringido a la forma loopback y a su
 `client_name`, con alta caducable y tope de clientes (cada registro rechazado

@@ -10,6 +10,10 @@ export const OAUTH_ISSUER = 'https://mcp.lumbre.pro';
 export const OAUTH_RESOURCE = `${OAUTH_ISSUER}/mcp`;
 export const OAUTH_SCOPE = 'lumbre:mcp';
 export const OAUTH_CALLBACK = 'https://claude.ai/api/mcp/auth_callback';
+/** `client_id` (CIMD oficial) de Claude Code, el CLI: cliente nativo, solo loopback. */
+const CLAUDE_CODE_CIMD_CLIENT_ID = 'https://claude.ai/oauth/claude-code-client-metadata';
+/** Callbacks de Claude Code, sin puerto: el CLI abre uno libre en cada conexión. */
+const CLAUDE_CODE_CALLBACKS = ['http://localhost/callback', 'http://127.0.0.1/callback'];
 export const OAUTH_RESOURCE_METADATA = `${OAUTH_ISSUER}/.well-known/oauth-protected-resource/mcp`;
 export const OAUTH_CHALLENGE = `Bearer resource_metadata="${OAUTH_RESOURCE_METADATA}", scope="${OAUTH_SCOPE}"`;
 const ACCESS_PREFIX = 'lm_at_';
@@ -646,7 +650,8 @@ function isVSCodePublicClientId(clientId) {
 }
 /**
  * URI de redirect con la forma que este relé admite para clientes LOCALES
- * (Vibe por DCR, VS Code por su client id público): `http` a la interface
+ * (Vibe por DCR, VS Code por su client id público, Codex y Claude Code por
+ * su CIMD, ver `nativeCallbackMatches`): `http` a la interface
  * loopback (`127.0.0.1`, `localhost` o `::1`), sin query, fragment ni
  * userinfo, y con un path sin segmentos `.`/`..`. El puerto queda LIBRE: por
  * RFC 8252 §7.3 cada conexión abre uno nuevo y el servidor no puede fijarlo;
@@ -738,33 +743,48 @@ function validateStoredClientId(clientId) {
         return;
     validateClientIdUrl(clientId);
 }
+/**
+ * Callbacks loopback (sin puerto) que este relé admite para un cliente CIMD
+ * NATIVO, o `undefined` si el `client_id` es el cliente web de claude.ai.
+ * Nativos son Codex (callback en `127.0.0.1`, con el id de instalación en el
+ * path si lo lleva su `client_id`) y Claude Code por su `client_id` exacto
+ * (`localhost` o `127.0.0.1`, path `/callback`: lo que publica su documento).
+ * Es la misma decisión que hebra-mcp (D22): los relés de la suite responden
+ * igual ante el mismo cliente. Lanza como `validateClientIdUrl`.
+ */
+function nativeCimdCallbacks(clientId) {
+    if (clientId === CLAUDE_CODE_CIMD_CLIENT_ID)
+        return CLAUDE_CODE_CALLBACKS;
+    const client = validateClientIdUrl(clientId);
+    if (client.hostname !== 'chatgpt.com')
+        return undefined;
+    const callbackId = client.pathname.match(/^\/oauth\/codex\/([A-Za-z0-9_-]+)\/client\.json$/)?.[1];
+    return [callbackId ? `http://127.0.0.1/callback/${callbackId}` : 'http://127.0.0.1/callback'];
+}
+/**
+ * ¿Casa `requested` con el callback nativo `registered`, publicado sin
+ * puerto? `loopbackRedirectMatches` (forma loopback, path exacto, puerto
+ * libre por RFC 8252 §7.3) y además: el MISMO host (`localhost` solo con
+ * `localhost`, `127.0.0.1` solo con `127.0.0.1`; el documento dice cuál
+ * escucha) y `requested` escrito en su forma canónica, sin alias que
+ * `URL()` normalice (`LOCALHOST`, `/x/../callback`).
+ */
+function nativeCallbackMatches(requested, registered) {
+    if (!loopbackRedirectMatches(requested, registered))
+        return false;
+    const requestedUrl = new URL(requested);
+    const registeredUrl = new URL(registered);
+    return requestedUrl.href === requested && registeredUrl.port === '' && requestedUrl.hostname === registeredUrl.hostname;
+}
+/**
+ * ¿Casa el redirect pedido con uno que declara el documento CIMD? Cadena
+ * exacta para todos; un cliente nativo (`nativeCimdCallbacks`) admite además
+ * el puerto libre de `nativeCallbackMatches`.
+ */
 function registeredRedirectMatches(clientId, requested, registered) {
     if (requested === registered)
         return true;
-    const client = validateClientIdUrl(clientId);
-    if (client.hostname !== 'chatgpt.com')
-        return false;
-    try {
-        const actual = new URL(requested);
-        const expected = new URL(registered);
-        return (actual.protocol === 'http:' &&
-            actual.hostname === '127.0.0.1' &&
-            actual.port !== '' &&
-            expected.protocol === 'http:' &&
-            expected.hostname === actual.hostname &&
-            expected.port === '' &&
-            expected.pathname === actual.pathname &&
-            expected.search === actual.search &&
-            expected.hash === '' &&
-            actual.hash === '' &&
-            expected.username === '' &&
-            expected.password === '' &&
-            actual.username === '' &&
-            actual.password === '');
-    }
-    catch {
-        return false;
-    }
+    return nativeCimdCallbacks(clientId) !== undefined && nativeCallbackMatches(requested, registered);
 }
 function validStoredRedirect(clientId, redirectUri, registeredClients = []) {
     // VS Code (Copilot local) con su client id público: cualquier redirect
@@ -777,14 +797,12 @@ function validStoredRedirect(clientId, redirectUri, registeredClients = []) {
     if (isRegisteredClientId(clientId)) {
         return registeredClients.some((client) => client.clientId === clientId && registeredClientRedirectMatches(client, redirectUri));
     }
-    const client = validateClientIdUrl(clientId);
-    if (client.hostname === 'claude.ai')
-        return redirectUri === OAUTH_CALLBACK;
-    const callbackId = client.pathname.match(/^\/oauth\/codex\/([A-Za-z0-9_-]+)\/client\.json$/)?.[1];
-    const registered = callbackId
-        ? `http://127.0.0.1/callback/${callbackId}`
-        : 'http://127.0.0.1/callback';
-    return registeredRedirectMatches(clientId, redirectUri, registered);
+    // Cliente CIMD: el nativo (Codex, Claude Code), uno de sus callbacks
+    // loopback; el web de claude.ai, exactamente su callback https.
+    const callbacks = nativeCimdCallbacks(clientId);
+    if (callbacks)
+        return callbacks.some((callback) => nativeCallbackMatches(redirectUri, callback));
+    return redirectUri === OAUTH_CALLBACK;
 }
 function grantContext(clientId, resource, scope) {
     return Buffer.from(JSON.stringify([clientId, resource, scope]), 'utf8');
@@ -1773,7 +1791,7 @@ export class OAuthService {
                 throw new OAuthError('invalid_request', 'Método no permitido.', 405);
             const request = this.authorizationRequest(url.searchParams);
             // Tres clases de cliente: el documento de metadatos (CIMD) de
-            // claude.ai o Codex, el DCR de Mistral Vibe o Le Chat (`lm_cl_…`,
+            // claude.ai, Claude Code o Codex, el DCR de Mistral Vibe o Le Chat (`lm_cl_…`,
             // que tiene que seguir VIVO en el almacén; Le Chat se muestra con
             // el nombre de `DCR_WEB_CLIENTS`), y el client id público de VS
             // Code (Copilot local), al que VS Code cae cuando su DCR

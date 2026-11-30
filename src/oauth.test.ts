@@ -18,6 +18,8 @@ const CODEX_REDIRECT = `http://127.0.0.1:49152/callback/${CODEX_CALLBACK_ID}`;
 const CODEX_STABLE_CLIENT_ID = 'https://chatgpt.com/oauth/codex/client.json';
 const CODEX_STABLE_REGISTERED_REDIRECT = 'http://127.0.0.1/callback';
 const CODEX_STABLE_REDIRECT = 'http://127.0.0.1:49153/callback';
+const CLAUDE_CODE_CLIENT_ID = 'https://claude.ai/oauth/claude-code-client-metadata';
+const CLAUDE_CODE_REDIRECT = 'http://localhost:54321/callback';
 const VERIFIER = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~';
 const CHALLENGE = createHash('sha256').update(VERIFIER, 'ascii').digest('base64url');
 const UPSTREAM_TOKEN = 'a'.repeat(64);
@@ -1599,6 +1601,140 @@ describe('OAuth 2.1 para claude.ai', () => {
 		});
 		expect(token.status).toBe(200);
 		await expect(new OAuthService({ backchannelRetryDelaysMs: [], stateDir, fetch: codexFetch }).ensureReady()).resolves.toBeUndefined();
+	});
+
+	/**
+	 * `fetch` con el CIMD oficial de Claude Code (el CLI): solo callbacks
+	 * loopback sin puerto, como el documento real. `redirectUris` deja probar
+	 * un documento que declara uno solo de los dos hosts.
+	 */
+	function claudeCodeFetch(redirectUris: readonly string[] = ['http://localhost/callback', 'http://127.0.0.1/callback']): typeof fetch {
+		const fallback = oauthFetch({
+			introspectBody: {
+				active: true,
+				credentialId: CREDENTIAL_ID,
+				clientId: CLAUDE_CODE_CLIENT_ID,
+				resource: OAUTH_RESOURCE,
+				scope: OAUTH_SCOPE
+			}
+		});
+		return async (input, init) => {
+			if (String(input) === CLAUDE_CODE_CLIENT_ID) {
+				return new Response(JSON.stringify({
+					client_id: CLAUDE_CODE_CLIENT_ID,
+					client_name: 'Claude Code',
+					client_uri: 'https://claude.ai',
+					redirect_uris: redirectUris,
+					grant_types: ['authorization_code', 'refresh_token'],
+					response_types: ['code'],
+					token_endpoint_auth_method: 'none'
+				}), { status: 200, headers: { 'content-type': 'application/json' } });
+			}
+			return await fallback(input, init);
+		};
+	}
+
+	it('Claude Code (CIMD oficial) completa authorize, token y refresh con un loopback de puerto libre', async () => {
+		const stateDir = await newStateDir();
+		const baseUrl = await listen(new OAuthService({ backchannelRetryDelaysMs: [], stateDir, fetch: claudeCodeFetch() }));
+		const consent = await beginAuthorization(baseUrl, { client_id: CLAUDE_CODE_CLIENT_ID, redirect_uri: CLAUDE_CODE_REDIRECT });
+		expect(consent.status).toBe(302);
+		const lumbre = new URL(consent.headers.get('location')!);
+		expect(lumbre.origin).toBe('https://app.lumbre.pro');
+		const approved = await fetch(`${baseUrl}/oauth/lumbre/callback?request=${lumbre.searchParams.get('request')}&decision=approved`, {
+			redirect: 'manual'
+		});
+		expect(approved.status).toBe(302);
+		const callback = new URL(approved.headers.get('location')!);
+		expect(`${callback.origin}${callback.pathname}`).toBe(CLAUDE_CODE_REDIRECT);
+		expect(callback.searchParams.get('iss')).toBe(OAUTH_ISSUER);
+		const exchange = (redirectUri: string): Promise<Response> => fetch(`${baseUrl}/token`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/x-www-form-urlencoded' },
+			body: new URLSearchParams({
+				grant_type: 'authorization_code',
+				code: callback.searchParams.get('code')!,
+				client_id: CLAUDE_CODE_CLIENT_ID,
+				redirect_uri: redirectUri,
+				resource: OAUTH_RESOURCE,
+				code_verifier: VERIFIER
+			})
+		});
+		// El canje exige el MISMO redirect del authorize: otro puerto no vale.
+		expect((await exchange('http://localhost:54322/callback')).status).toBe(400);
+		const token = await exchange(CLAUDE_CODE_REDIRECT);
+		expect(token.status).toBe(200);
+		const tokens = (await token.json()) as Record<string, unknown>;
+		const refreshed = await refresh(baseUrl, String(tokens.refresh_token), { client_id: CLAUDE_CODE_CLIENT_ID });
+		expect(refreshed.status).toBe(200);
+		expect(((await refreshed.json()) as Record<string, unknown>).access_token).toEqual(expect.any(String));
+		// Lo guardado (grant de Claude Code) vuelve a cargar desde disco.
+		await expect(new OAuthService({ backchannelRetryDelaysMs: [], stateDir, fetch: claudeCodeFetch() }).ensureReady()).resolves.toBeUndefined();
+	});
+
+	it('Claude Code: 127.0.0.1 con puerto libre también vale, y cada host solo casa consigo mismo', async () => {
+		const both = await listen(new OAuthService({ backchannelRetryDelaysMs: [], stateDir: await newStateDir(), fetch: claudeCodeFetch() }));
+		expect((await beginAuthorization(both, { client_id: CLAUDE_CODE_CLIENT_ID, redirect_uri: 'http://127.0.0.1:61000/callback' })).status).toBe(302);
+		expect((await beginAuthorization(both, { client_id: CLAUDE_CODE_CLIENT_ID, redirect_uri: 'http://localhost/callback' })).status).toBe(302);
+
+		const onlyLocalhost = await listen(new OAuthService({
+			backchannelRetryDelaysMs: [],
+			stateDir: await newStateDir(),
+			fetch: claudeCodeFetch(['http://localhost/callback'])
+		}));
+		expect((await beginAuthorization(onlyLocalhost, { client_id: CLAUDE_CODE_CLIENT_ID, redirect_uri: 'http://127.0.0.1:61000/callback' })).status).toBe(400);
+		expect((await beginAuthorization(onlyLocalhost, { client_id: CLAUDE_CODE_CLIENT_ID, redirect_uri: 'http://localhost:61000/callback' })).status).toBe(302);
+	});
+
+	it('Claude Code: rechaza todo redirect que no sea su callback loopback', async () => {
+		const backchannelCalls: string[] = [];
+		const fallback = claudeCodeFetch();
+		const tracking: typeof fetch = async (input, init) => {
+			if (String(input).startsWith('https://app.lumbre.pro/')) backchannelCalls.push(String(input));
+			return await fallback(input, init);
+		};
+		const baseUrl = await listen(new OAuthService({ backchannelRetryDelaysMs: [], stateDir: await newStateDir(), fetch: tracking }));
+		for (const redirectUri of [
+			OAUTH_CALLBACK,
+			'https://evil.example/callback',
+			'https://localhost:54321/callback',
+			'http://evil.example:54321/callback',
+			'http://localhost.evil.com:54321/callback',
+			'http://127.0.0.1.evil.com:54321/callback',
+			'http://[::1]:54321/callback',
+			'http://0.0.0.0:54321/callback',
+			'http://user@localhost:54321/callback',
+			'http://localhost:54321/callback#fragmento',
+			'http://localhost:54321/callback?x=1',
+			'http://localhost:54321/callback/',
+			'http://localhost:54321/otro',
+			'http://LOCALHOST:54321/callback',
+			'http://localhost:54321/x/../callback'
+		]) {
+			const response = await beginAuthorization(baseUrl, { client_id: CLAUDE_CODE_CLIENT_ID, redirect_uri: redirectUri });
+			expect(response.status, redirectUri).toBe(400);
+			expect(response.headers.get('location'), redirectUri).toBeNull();
+		}
+		expect(backchannelCalls).toEqual([]);
+	});
+
+	it('el cliente web de claude.ai sigue exigiendo su callback https aunque su documento declare un loopback', async () => {
+		const baseUrl = await listen(new OAuthService({
+			backchannelRetryDelaysMs: [],
+			stateDir: await newStateDir(),
+			fetch: oauthFetch({
+				metadataBody: JSON.stringify({
+					client_id: CLIENT_ID,
+					client_name: 'Claude',
+					redirect_uris: [OAUTH_CALLBACK, 'http://localhost/callback', 'http://127.0.0.1/callback'],
+					token_endpoint_auth_method: 'none'
+				})
+			})
+		}));
+		expect((await beginAuthorization(baseUrl, { redirect_uri: 'http://localhost:54321/callback' })).status).toBe(400);
+		expect((await beginAuthorization(baseUrl, { redirect_uri: 'http://127.0.0.1:54321/callback' })).status).toBe(400);
+		expect((await beginAuthorization(baseUrl, { redirect_uri: 'http://localhost/callback' })).status).toBe(400);
+		expect((await beginAuthorization(baseUrl)).status).toBe(302);
 	});
 
 	it('authorize no acepta formulario ni entrada de tokens en el navegador', async () => {
