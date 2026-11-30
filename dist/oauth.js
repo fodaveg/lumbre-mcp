@@ -650,8 +650,7 @@ function isVSCodePublicClientId(clientId) {
 }
 /**
  * URI de redirect con la forma que este relé admite para clientes LOCALES
- * (Vibe por DCR, VS Code por su client id público, Codex y Claude Code por
- * su CIMD, ver `nativeCallbackMatches`): `http` a la interface
+ * (Vibe por DCR, VS Code por su client id público): `http` a la interface
  * loopback (`127.0.0.1`, `localhost` o `::1`), sin query, fragment ni
  * userinfo, y con un path sin segmentos `.`/`..`. El puerto queda LIBRE: por
  * RFC 8252 §7.3 cada conexión abre uno nuevo y el servidor no puede fijarlo;
@@ -762,19 +761,30 @@ function nativeCimdCallbacks(clientId) {
     return [callbackId ? `http://127.0.0.1/callback/${callbackId}` : 'http://127.0.0.1/callback'];
 }
 /**
+ * Forma literal de un callback nativo con su puerto: `http`, `127.0.0.1` o
+ * `localhost` en minúsculas, puerto opcional sin ceros a la izquierda y un
+ * path de letras, dígitos, `_`, `-` y `/`. Nada más: ni query ni fragmento
+ * (tampoco vacíos, `?` o `#` al final), ni userinfo, ni alias que `URL()`
+ * normalizaría. Para `/callback` es el regex de hebra-mcp
+ * (`src/oauth/clients.ts`, `isCodexCallback`), y así los tres relés deciden
+ * igual. Grupos: origen sin puerto, puerto, path.
+ */
+const NATIVE_CALLBACK_SHAPE = /^(http:\/\/(?:127\.0\.0\.1|localhost))(?::([1-9][0-9]{0,4}))?(\/[A-Za-z0-9_/-]*)$/;
+const MAX_PORT = 65535;
+/**
  * ¿Casa `requested` con el callback nativo `registered`, publicado sin
- * puerto? `loopbackRedirectMatches` (forma loopback, path exacto, puerto
- * libre por RFC 8252 §7.3) y además: el MISMO host (`localhost` solo con
- * `localhost`, `127.0.0.1` solo con `127.0.0.1`; el documento dice cuál
- * escucha) y `requested` escrito en su forma canónica, sin alias que
- * `URL()` normalice (`LOCALHOST`, `/x/../callback`).
+ * puerto? `requested` tiene la forma de `NATIVE_CALLBACK_SHAPE`, un puerto
+ * entre 1 y 65535 o ninguno (libre por RFC 8252 §7.3), y sin el puerto es
+ * EXACTAMENTE `registered`: mismo host (`localhost` solo con `localhost`,
+ * `127.0.0.1` solo con `127.0.0.1`; el documento dice cuál escucha) y mismo
+ * path. Regla distinta de `loopbackRedirectMatches` (DCR), que trata los tres
+ * literales de loopback como el mismo sitio.
  */
 function nativeCallbackMatches(requested, registered) {
-    if (!loopbackRedirectMatches(requested, registered))
+    const match = NATIVE_CALLBACK_SHAPE.exec(requested);
+    if (!match || Number(match[2] ?? 0) > MAX_PORT)
         return false;
-    const requestedUrl = new URL(requested);
-    const registeredUrl = new URL(registered);
-    return requestedUrl.href === requested && registeredUrl.port === '' && requestedUrl.hostname === registeredUrl.hostname;
+    return `${match[1]}${match[3]}` === registered;
 }
 /**
  * ¿Casa el redirect pedido con uno que declara el documento CIMD? Cadena

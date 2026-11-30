@@ -1676,6 +1676,7 @@ describe('OAuth 2.1 para claude.ai', () => {
 		const both = await listen(new OAuthService({ backchannelRetryDelaysMs: [], stateDir: await newStateDir(), fetch: claudeCodeFetch() }));
 		expect((await beginAuthorization(both, { client_id: CLAUDE_CODE_CLIENT_ID, redirect_uri: 'http://127.0.0.1:61000/callback' })).status).toBe(302);
 		expect((await beginAuthorization(both, { client_id: CLAUDE_CODE_CLIENT_ID, redirect_uri: 'http://localhost/callback' })).status).toBe(302);
+		expect((await beginAuthorization(both, { client_id: CLAUDE_CODE_CLIENT_ID, redirect_uri: 'http://localhost:65535/callback' })).status).toBe(302);
 
 		const onlyLocalhost = await listen(new OAuthService({
 			backchannelRetryDelaysMs: [],
@@ -1709,7 +1710,14 @@ describe('OAuth 2.1 para claude.ai', () => {
 			'http://localhost:54321/callback/',
 			'http://localhost:54321/otro',
 			'http://LOCALHOST:54321/callback',
-			'http://localhost:54321/x/../callback'
+			'http://localhost:54321/x/../callback',
+			// `?` y `#` vacíos: `URL()` los deja en '' y parecían ausentes.
+			'http://localhost:54321/callback?',
+			'http://localhost:54321/callback#',
+			'http://localhost:0/callback',
+			'http://localhost:65536/callback',
+			'http://localhost:054321/callback',
+			'http://localhost:/callback'
 		]) {
 			const response = await beginAuthorization(baseUrl, { client_id: CLAUDE_CODE_CLIENT_ID, redirect_uri: redirectUri });
 			expect(response.status, redirectUri).toBe(400);
