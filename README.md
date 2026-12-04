@@ -1514,9 +1514,10 @@ y nunca presentan dos veces el mismo refresh de Sumego. Además, el refresh rota
 solo se guarda si el guardado sigue siendo el de partida. Si no lo es, se toma como
 carrera y no se revoca nada.
 
-Cuando un grant o un código de Sumego sale del almacén (logout, `/revoke`,
-`invalid_grant`, replay, caducidad, barrido) o una conexión acaba sin código
-(«Cancelar», error), su refresh se revoca en Sumego si el discovery publica
+Cuando un grant, un código o una solicitud en consentimiento de Sumego sale del
+almacén (logout, `/revoke`, `invalid_grant`, replay, caducidad, redirect que ya no
+se admite, registro DCR caducado o expulsado, barrido) o una conexión acaba sin
+código («Cancelar», error), su refresh se revoca en Sumego si el discovery publica
 `revocation_endpoint`. Es best-effort: un fallo no bloquea nada, y el apagado
 ordenado espera a las que haya en vuelo.
 

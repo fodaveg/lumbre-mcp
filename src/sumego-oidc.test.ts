@@ -392,7 +392,7 @@ async function harness(login: LoginConfig = SUMEGO_LOGIN, clientName = 'Claude')
 	return { ...parts, stateDir, service, baseUrl: await listen(service) };
 }
 
-function authorizeUrl(baseUrl: string): string {
+function authorizeUrl(baseUrl: string, overrides: Record<string, string> = {}): string {
 	return `${baseUrl}/authorize?${new URLSearchParams({
 		response_type: 'code',
 		client_id: CLAUDE_CLIENT,
@@ -401,13 +401,15 @@ function authorizeUrl(baseUrl: string): string {
 		resource: OAUTH_RESOURCE,
 		code_challenge: CHALLENGE,
 		code_challenge_method: 'S256',
-		state: 'estado-de-claude'
+		state: 'estado-de-claude',
+		...overrides
 	})}`;
 }
 
-/** `/authorize` con Sumego: la URL de Sumego y la cookie de atadura. */
-async function startLogin(h: Harness): Promise<{ location: string; cookie: string }> {
-	const response = await fetch(authorizeUrl(h.baseUrl), { redirect: 'manual' });
+/** `/authorize` con Sumego: la URL de Sumego y la cookie de atadura.
+ *  `overrides` cambia parámetros de `/authorize` (otro cliente, otro redirect). */
+async function startLogin(h: Harness, overrides: Record<string, string> = {}): Promise<{ location: string; cookie: string }> {
+	const response = await fetch(authorizeUrl(h.baseUrl, overrides), { redirect: 'manual' });
 	expect(response.status).toBe(302);
 	const setCookie = response.headers.get('set-cookie')!;
 	expect(setCookie).toMatch(/^__Host-lumbre-mcp-sumego=[A-Za-z0-9_-]{43}; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=600$/);
@@ -426,9 +428,10 @@ async function callback(h: Harness, params: Record<string, string>, cookie?: str
  *  la `Referrer-Policy` con la que sale, que decide el `Origin` del envío. */
 async function reachConsent(
 	h: Harness,
-	person: Person = ANA
+	person: Person = ANA,
+	overrides: Record<string, string> = {}
 ): Promise<{ cookie: string; request: string; csrf: string; html: string; nonce: string; referrerPolicy: string | null }> {
-	const { location, cookie } = await startLogin(h);
+	const { location, cookie } = await startLogin(h, overrides);
 	const { code, state, nonce } = h.idp.issueCode(location, person);
 	const response = await callback(h, { code, state, iss: h.idp.issuer }, cookie);
 	const html = await response.text();
@@ -524,8 +527,45 @@ interface StoredGrantView {
 	sumegoCheckedAt?: number;
 }
 
+/** Lo que los tests leen y tocan del almacén del relé, tal y como está en disco. */
+interface StoreView {
+	grants: StoredGrantView[];
+	authorizationCodes: Array<{ redirectUri: string; sumegoRefresh?: unknown }>;
+	authorizationRequests: Array<{ clientId: string; redirectUri: string; sumego?: { refresh?: unknown } }>;
+	registeredClients: Array<{ clientId: string; createdAt: number; expiresAt: number }>;
+}
+
+function storePathOf(h: Harness): string {
+	return join(h.stateDir, 'oauth-store.json');
+}
+
+async function readStore(h: Harness): Promise<StoreView> {
+	return JSON.parse(await readFile(storePathOf(h), 'utf8')) as StoreView;
+}
+
+/** Cambia el almacén en disco, como lo dejaría otra versión o una alteración. */
+async function rewriteStore(h: Harness, change: (store: StoreView) => void): Promise<void> {
+	const store = await readStore(h);
+	change(store);
+	await writeFile(storePathOf(h), JSON.stringify(store), { mode: 0o600 });
+}
+
+/** Arranca otro servicio sobre el mismo almacén: `ensureReady` pasa el
+ *  housekeeping, y se espera a lo que mande a Sumego en segundo plano. El
+ *  log de lo que se da por caducado al cargar se silencia. */
+async function restartService(h: Harness): Promise<void> {
+	const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+	try {
+		const reloaded = serviceFor(h, h.stateDir, SUMEGO_LOGIN);
+		await expect(reloaded.ensureReady()).resolves.toBeUndefined();
+		await reloaded.whenWritesSettled();
+	} finally {
+		errors.mockRestore();
+	}
+}
+
 async function storedGrants(h: Harness): Promise<StoredGrantView[]> {
-	return (JSON.parse(await readFile(join(h.stateDir, 'oauth-store.json'), 'utf8')) as { grants: StoredGrantView[] }).grants;
+	return (await readStore(h)).grants;
 }
 
 /** Promesa que se resuelve desde fuera; para ordenar una carrera sin esperas. */
@@ -860,7 +900,7 @@ describe('login con Sumego en el relé', () => {
 		expect(await h.service.resolveAccessToken(access)).toMatch(/^[a-f0-9]{64}$/);
 		expect((await storedGrants(h)).map((grant) => grant.sumego)).toEqual([{ sub: ANA.sub, sid: ANA.sid }]);
 		// Del canje con Sumego solo se usó el ID token: nada de sus tokens en disco.
-		const raw = await readFile(join(h.stateDir, 'oauth-store.json'), 'utf8');
+		const raw = await readFile(storePathOf(h), 'utf8');
 		expect(raw).not.toContain('se-tira');
 	});
 
@@ -1297,7 +1337,7 @@ describe('un logout que llega a mitad de la conexión la alcanza (B1)', () => {
 		expect(await response.text()).toContain('Se cerró la sesión de tu cuenta');
 		// Lo que Lumbre acababa de emitir no se queda vivo allí.
 		expect(h.lumbre.revoked).toHaveLength(1);
-		expect(JSON.parse(await readFile(join(h.stateDir, 'oauth-store.json'), 'utf8')).authorizationCodes).toEqual([]);
+		expect((await readStore(h)).authorizationCodes).toEqual([]);
 	});
 });
 
@@ -1364,7 +1404,7 @@ describe('la sesión de Sumego se comprueba cada hora en el refresh (M1)', () =>
 		const [grant] = await storedGrants(h);
 		expect(grant!.sumegoRefresh).toBeDefined();
 		expect(grant!.sumegoCheckedAt).toBe(START);
-		const raw = await readFile(join(h.stateDir, 'oauth-store.json'), 'utf8');
+		const raw = await readFile(storePathOf(h), 'utf8');
 		expect(raw).not.toContain(h.idp.liveRefreshOf(ANA)!);
 		h.clock.now += HOUR - 1;
 		expect((await token(h, { grant_type: 'refresh_token', refresh_token: session.refresh })).status).toBe(200);
@@ -1545,27 +1585,15 @@ describe('la sesión de Sumego se comprueba cada hora en el refresh (M1)', () =>
 		const refresh = h.idp.liveRefreshOf(ANA)!;
 		expect((await consent(h, { request: page.request, csrf: page.csrf, decision: 'allow' }, page.cookie)).status).toBe(302);
 		await h.service.whenWritesSettled();
-		const storePath = join(h.stateDir, 'oauth-store.json');
-		const store = JSON.parse(await readFile(storePath, 'utf8')) as {
-			authorizationCodes: Array<{ redirectUri: string; sumegoRefresh?: unknown }>;
-		};
-		expect(store.authorizationCodes).toHaveLength(1);
-		expect(store.authorizationCodes[0]!.sumegoRefresh).toBeDefined();
-		store.authorizationCodes[0]!.redirectUri = 'https://evil.example/callback';
-		await writeFile(storePath, JSON.stringify(store), { mode: 0o600 });
+		await rewriteStore(h, (store) => {
+			expect(store.authorizationCodes).toHaveLength(1);
+			expect(store.authorizationCodes[0]!.sumegoRefresh).toBeDefined();
+			store.authorizationCodes[0]!.redirectUri = 'https://evil.example/callback';
+		});
 
-		const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-		try {
-			// El arranque pasa el housekeeping, que retira el código caducado.
-			const reloaded = serviceFor(h, h.stateDir, SUMEGO_LOGIN);
-			await expect(reloaded.ensureReady()).resolves.toBeUndefined();
-			await reloaded.whenWritesSettled();
-		} finally {
-			errors.mockRestore();
-		}
+		await restartService(h);
 		expect(h.idp.revokedRefresh).toEqual([refresh]);
-		const persisted = JSON.parse(await readFile(storePath, 'utf8')) as { authorizationCodes: unknown[] };
-		expect(persisted.authorizationCodes).toEqual([]);
+		expect((await readStore(h)).authorizationCodes).toEqual([]);
 	});
 
 	it('«Cancelar» revoca en Sumego el refresh que ya no va a usar nadie', async () => {
@@ -1575,6 +1603,91 @@ describe('la sesión de Sumego se comprueba cada hora en el refresh (M1)', () =>
 		expect((await consent(h, { request: page.request, csrf: page.csrf, decision: 'deny' }, page.cookie)).status).toBe(302);
 		await h.service.whenWritesSettled();
 		expect(h.idp.revokedRefresh).toEqual([refresh]);
+	});
+});
+
+describe('el refresh de Sumego de una solicitud en consentimiento se revoca si la solicitud desaparece', () => {
+	// B1 de la revisión de seguridad del 30 nov 2026: la solicitud guarda el
+	// refresh desde la vuelta de Sumego hasta el POST del consentimiento, y
+	// si salía del almacén por otro camino ese refresh quedaba vivo en Sumego.
+	const VIBE_REDIRECT = 'http://127.0.0.1:47823/callback';
+
+	/** Da de alta un cliente DCR (Mistral Vibe) y devuelve su `client_id`. */
+	async function registerVibe(h: Harness): Promise<string> {
+		const response = await fetch(`${h.baseUrl}/register`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				client_name: 'Mistral Vibe',
+				redirect_uris: [VIBE_REDIRECT],
+				grant_types: ['authorization_code', 'refresh_token'],
+				response_types: ['code'],
+				token_endpoint_auth_method: 'none'
+			})
+		});
+		expect(response.status).toBe(201);
+		return ((await response.json()) as { client_id: string }).client_id;
+	}
+
+	it('al caducar: el consentimiento tardío revoca en Sumego el refresh que guardaba', async () => {
+		const h = await harness();
+		const page = await reachConsent(h);
+		const refresh = h.idp.liveRefreshOf(ANA)!;
+		h.clock.now += 10 * 60_000 + 1;
+		expect((await consent(h, { request: page.request, csrf: page.csrf, decision: 'allow' }, page.cookie)).status).toBe(403);
+		await h.service.whenWritesSettled();
+		expect(h.idp.revokedRefresh).toEqual([refresh]);
+		expect((await readStore(h)).authorizationRequests).toEqual([]);
+	});
+
+	it('con un redirect que ya no se admite: al cargar sale por la caducidad y revoca su refresh', async () => {
+		const h = await harness();
+		await reachConsent(h);
+		const refresh = h.idp.liveRefreshOf(ANA)!;
+		await rewriteStore(h, (store) => {
+			expect(store.authorizationRequests[0]!.sumego?.refresh).toBeDefined();
+			store.authorizationRequests[0]!.redirectUri = 'https://evil.example/callback';
+		});
+
+		await restartService(h);
+		expect(h.idp.revokedRefresh).toEqual([refresh]);
+		expect((await readStore(h)).authorizationRequests).toEqual([]);
+	});
+
+	it('de un registro DCR caducado: `retirePendingsOfClients` la retira y revoca su refresh', async () => {
+		const h = await harness();
+		const clientId = await registerVibe(h);
+		await reachConsent(h, ANA, { client_id: clientId, redirect_uri: VIBE_REDIRECT });
+		const refresh = h.idp.liveRefreshOf(ANA)!;
+		await rewriteStore(h, (store) => {
+			expect(store.authorizationRequests.map((item) => item.clientId)).toEqual([clientId]);
+			store.registeredClients[0]!.createdAt = h.clock.now - 2;
+			store.registeredClients[0]!.expiresAt = h.clock.now - 1;
+		});
+
+		await restartService(h);
+		expect(h.idp.revokedRefresh).toEqual([refresh]);
+		const persisted = await readStore(h);
+		expect(persisted.registeredClients).toEqual([]);
+		expect(persisted.authorizationRequests).toEqual([]);
+	});
+
+	it('por un logout de su persona: la quema y revoca su refresh', async () => {
+		const h = await harness();
+		const page = await reachConsent(h);
+		const refresh = h.idp.liveRefreshOf(ANA)!;
+		expect((await logout(h, h.idp.logoutToken({ sub: ANA.sub }))).status).toBe(200);
+		await h.service.whenWritesSettled();
+		expect(h.idp.revokedRefresh).toEqual([refresh]);
+		expect((await consent(h, { request: page.request, csrf: page.csrf, decision: 'allow' }, page.cookie)).status).toBe(403);
+	});
+
+	it('«Permitir» no la revoca: el refresh pasa al código y al grant', async () => {
+		const h = await harness();
+		await connect(h);
+		await h.service.whenWritesSettled();
+		expect(h.idp.revokedRefresh).toEqual([]);
+		expect((await storedGrants(h))[0]!.sumegoRefresh).toBeDefined();
 	});
 });
 

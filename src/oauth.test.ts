@@ -3594,25 +3594,13 @@ describe('registro dinámico restringido: Mistral Vibe y el client público de V
 		expect((await beginAuthorization(firstBase, { client_id: oldestId, redirect_uri: VIBE_REDIRECT })).status).toBe(302);
 		const storePath = join(dir, 'oauth-store.json');
 		const before = JSON.parse(await readFile(storePath, 'utf8')) as {
-			registeredClients: Array<Record<string, unknown>>;
 			authorizationCodes: Array<{ clientId: string; credentialId: string }>;
 			authorizationRequests: Array<{ clientId: string }>;
 		};
 		expect(before.authorizationCodes.map((code) => code.clientId)).toEqual([oldestId]);
 		expect(before.authorizationRequests.map((item) => item.clientId)).toEqual([oldestId]);
 		const codeCredential = before.authorizationCodes[0]!.credentialId;
-		// El almacén, lleno detrás del registro más antiguo.
-		before.registeredClients.push(...Array.from({ length: 255 }, (_, index) => {
-			const suffix = index.toString(36);
-			return {
-				clientId: `lm_cl_${'C'.repeat(43 - suffix.length)}${suffix}`,
-				clientName: 'Mistral Vibe',
-				redirectUris: [VIBE_REDIRECT],
-				createdAt: Date.now(),
-				expiresAt: Date.now() + 86_400_000
-			};
-		}));
-		await writeFile(storePath, JSON.stringify(before), { mode: 0o600 });
+		await fillRegistryBehindOldest(storePath);
 
 		const cappedBase = await listen(new OAuthService({ backchannelRetryDelaysMs: [], stateDir: dir, fetch: echoClientIdFetch() }));
 		expect((await registerClient(cappedBase, vibeRegistration())).status).toBe(201);
@@ -3626,6 +3614,91 @@ describe('registro dinámico restringido: Mistral Vibe y el client público de V
 		expect(after.authorizationCodes).toEqual([]);
 		expect(after.authorizationRequests).toEqual([]);
 		expect(after.revocationOutbox.map((item) => item.credentialId)).toEqual([codeCredential]);
+	});
+
+	/** Llena el registro DCR detrás del único cliente que hay en el almacén
+	 *  (255 más, hasta el tope de 256): el siguiente `/register` lo expulsa. */
+	async function fillRegistryBehindOldest(storePath: string): Promise<void> {
+		const store = JSON.parse(await readFile(storePath, 'utf8')) as { registeredClients: Array<Record<string, unknown>> };
+		expect(store.registeredClients).toHaveLength(1);
+		store.registeredClients.push(...Array.from({ length: 255 }, (_, index) => {
+			const suffix = index.toString(36);
+			return {
+				clientId: `lm_cl_${'C'.repeat(43 - suffix.length)}${suffix}`,
+				clientName: 'Mistral Vibe',
+				redirectUris: [VIBE_REDIRECT],
+				createdAt: Date.now(),
+				expiresAt: Date.now() + 86_400_000
+			};
+		}));
+		await writeFile(storePath, JSON.stringify(store), { mode: 0o600 });
+	}
+
+	/** `fetch` que, la PRIMERA vez que el relé llama a esa ruta del canal con
+	 *  Lumbre, ejecuta `meanwhile` antes de dejarla seguir: abre la ventana
+	 *  entre lo que el relé ya leyó y lo que va a guardar. */
+	function pausingAt(path: string, inner: typeof fetch, meanwhile: () => Promise<void>): typeof fetch {
+		let pending = true;
+		return async (input, init) => {
+			if (pending && String(input) === `https://app.lumbre.pro/api/integrations/lumbre-mcp/${path}`) {
+				pending = false;
+				await meanwhile();
+			}
+			return await inner(input, init);
+		};
+	}
+
+	/** Un cliente DCR que es el más antiguo de un registro lleno, y un servicio
+	 *  sobre ese almacén que lo expulsa (otro `/register`) justo en la llamada
+	 *  `path` del canal con Lumbre. */
+	async function evictedDuring(path: string): Promise<{ baseUrl: string; storePath: string; oldestId: string }> {
+		const dir = await newStateDir();
+		const storePath = join(dir, 'oauth-store.json');
+		const firstBase = await listen(new OAuthService({ backchannelRetryDelaysMs: [], stateDir: dir, fetch: echoClientIdFetch() }));
+		const oldest = (await (await registerClient(firstBase, vibeRegistration())).json()) as { client_id: string };
+		await fillRegistryBehindOldest(storePath);
+		let baseUrl = '';
+		const evict = async () => {
+			expect((await registerClient(baseUrl, vibeRegistration())).status).toBe(201);
+		};
+		baseUrl = await listen(new OAuthService({ backchannelRetryDelaysMs: [], stateDir: dir, fetch: pausingAt(path, echoClientIdFetch(), evict) }));
+		return { baseUrl, storePath, oldestId: oldest.client_id };
+	}
+
+	interface PendingsView {
+		registeredClients: Array<{ clientId: string }>;
+		authorizationCodes: unknown[];
+		authorizationRequests: unknown[];
+		revocationOutbox: Array<{ credentialId: string }>;
+	}
+
+	it('una expulsión FIFO entre la lectura del registro y el guardado de la solicitud no la deja viva', async () => {
+		// B2 de la revisión de seguridad del 30 nov 2026: `/authorize` valida el
+		// cliente con una lectura previa y guarda la solicitud después del canal
+		// con Lumbre; si en medio se expulsa el registro, quedaba un pendiente
+		// de un cliente que ya no existe (y en la caché, vivo).
+		const { baseUrl, storePath, oldestId } = await evictedDuring('requests');
+		const started = await beginAuthorization(baseUrl, { client_id: oldestId, redirect_uri: VIBE_REDIRECT });
+		expect(started.status).toBe(302);
+		const after = JSON.parse(await readFile(storePath, 'utf8')) as PendingsView;
+		expect(after.registeredClients.some((client) => client.clientId === oldestId)).toBe(false);
+		expect(after.authorizationRequests).toEqual([]);
+		const requestId = new URL(started.headers.get('location')!).searchParams.get('request');
+		const approved = await fetch(`${baseUrl}/oauth/lumbre/callback?request=${requestId}&decision=approved`, { redirect: 'manual' });
+		expect(approved.status).toBe(400);
+	});
+
+	it('una expulsión FIFO durante el canje con Lumbre no deja el código vivo y su credencial va a la outbox', async () => {
+		const { baseUrl, storePath, oldestId } = await evictedDuring('exchange');
+		const started = await beginAuthorization(baseUrl, { client_id: oldestId, redirect_uri: VIBE_REDIRECT });
+		expect(started.status).toBe(302);
+		const requestId = new URL(started.headers.get('location')!).searchParams.get('request');
+		await fetch(`${baseUrl}/oauth/lumbre/callback?request=${requestId}&decision=approved`, { redirect: 'manual' });
+		const after = JSON.parse(await readFile(storePath, 'utf8')) as PendingsView;
+		expect(after.registeredClients.some((client) => client.clientId === oldestId)).toBe(false);
+		expect(after.authorizationRequests).toEqual([]);
+		expect(after.authorizationCodes).toEqual([]);
+		expect(after.revocationOutbox).toHaveLength(1);
 	});
 
 	const LE_CHAT_REDIRECT = 'https://callback.mistral.ai/v1/integrations_auth/oauth2_callback';
