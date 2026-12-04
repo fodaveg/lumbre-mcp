@@ -9,6 +9,7 @@ import { createHttpApp } from './http.js';
 import { createAccountNotesSeenStore, saveNotesSeenState, touchNotesSeen } from './notes.js';
 import { OAuthService, OAUTH_CALLBACK, OAUTH_ISSUER, OAUTH_RESOURCE, OAUTH_RESOURCE_METADATA, OAUTH_SCOPE } from './oauth.js';
 import { closeServers } from './test-support/close-servers.js';
+import { VIBE_REDIRECT, fillRegistryBehindOldest, vibeRegistration } from './test-support/dcr-registry.js';
 
 const CLIENT_ID = 'https://claude.ai/.well-known/oauth-client/lumbre';
 const CODEX_CALLBACK_ID = 'codexCallback123';
@@ -3181,19 +3182,7 @@ describe('barrido periódico de credenciales (sweepInactiveCredentials)', () => 
 });
 
 describe('registro dinámico restringido: Mistral Vibe y el client público de VS Code', () => {
-	const VIBE_REDIRECT = 'http://127.0.0.1:47823/callback';
 	const VSCODE_PUBLIC_CLIENT_ID = 'aebc6443-996d-45c2-90f0-388ff96faa56';
-
-	function vibeRegistration(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-		return {
-			client_name: 'Mistral Vibe',
-			redirect_uris: [VIBE_REDIRECT],
-			grant_types: ['authorization_code', 'refresh_token'],
-			response_types: ['code'],
-			token_endpoint_auth_method: 'none',
-			...overrides
-		};
-	}
 
 	async function registerClient(baseUrl: string, body: unknown, contentType = 'application/json'): Promise<Response> {
 		return await fetch(`${baseUrl}/register`, {
@@ -3615,24 +3604,6 @@ describe('registro dinámico restringido: Mistral Vibe y el client público de V
 		expect(after.authorizationRequests).toEqual([]);
 		expect(after.revocationOutbox.map((item) => item.credentialId)).toEqual([codeCredential]);
 	});
-
-	/** Llena el registro DCR detrás del único cliente que hay en el almacén
-	 *  (255 más, hasta el tope de 256): el siguiente `/register` lo expulsa. */
-	async function fillRegistryBehindOldest(storePath: string): Promise<void> {
-		const store = JSON.parse(await readFile(storePath, 'utf8')) as { registeredClients: Array<Record<string, unknown>> };
-		expect(store.registeredClients).toHaveLength(1);
-		store.registeredClients.push(...Array.from({ length: 255 }, (_, index) => {
-			const suffix = index.toString(36);
-			return {
-				clientId: `lm_cl_${'C'.repeat(43 - suffix.length)}${suffix}`,
-				clientName: 'Mistral Vibe',
-				redirectUris: [VIBE_REDIRECT],
-				createdAt: Date.now(),
-				expiresAt: Date.now() + 86_400_000
-			};
-		}));
-		await writeFile(storePath, JSON.stringify(store), { mode: 0o600 });
-	}
 
 	/** `fetch` que, la PRIMERA vez que el relé llama a esa ruta del canal con
 	 *  Lumbre, ejecuta `meanwhile` antes de dejarla seguir: abre la ventana

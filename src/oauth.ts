@@ -734,13 +734,14 @@ interface SumegoRefreshHolder {
 }
 
 /**
- * Lo que un mutador de `mutateStore` declara de su pasada, además de cambiar
- * el almacén: que saca una solicitud de Sumego quedándose con su refresh (el
- * consentimiento lo pasa al código), y que por eso `mutateStore` no lo tiene
- * que revocar al verla desaparecer.
+ * Traspaso del refresh de Sumego de una solicitud a quien la saca del almacén
+ * (el consentimiento, que lo lleva al código). Un mutador de `mutateStore` lo
+ * declara con `takeFromRequest`, y `mutateStore` no revoca ese refresh al ver
+ * desaparecer la solicitud, siempre que la pasada acabe bien: si falla, quien
+ * llama no recibe nada que llevarse y el refresh se revoca como cualquier otro.
  */
-interface StorePass {
-	takeSumegoRefresh(requestId: string): void;
+interface RefreshTransfer {
+	takeFromRequest(requestId: string): void;
 }
 
 /** Lo mínimo de una credencial upstream guardada (en un grant o en un código
@@ -1533,20 +1534,6 @@ function retireCodes(store: OAuthStore, codes: readonly StoredAuthorizationCode[
 }
 
 /**
- * Retira las solicitudes y los códigos pendientes de unos clientes DCR que
- * salen del almacén (registro caducado o expulsado por el tope). No pueden
- * quedar colgando: su redirect solo se valida contra un registro que ya no
- * existe. Sus códigos se tratan como los caducados (`retireCodes`); los
- * grants no se tocan: no guardan redirect y el registro no autentica a nadie
- * (el refresh y el backchannel, sí). Solo DENTRO de un mutador.
- */
-function retirePendingsOfClients(store: OAuthStore, clientIds: ReadonlySet<string>, now: number): void {
-	if (clientIds.size === 0) return;
-	store.authorizationRequests = store.authorizationRequests.filter((item) => !clientIds.has(item.clientId));
-	retireCodes(store, store.authorizationCodes.filter((item) => clientIds.has(item.clientId)), now);
-}
-
-/**
  * Da por caducados los pendientes (solicitudes, 10 min; códigos, 5 min) cuyo
  * redirect ya no admite la regla vigente (`validStoredRedirect`): los guardó
  * una regla anterior más laxa, o un cliente DCR que ya no está. No invalida el
@@ -1574,8 +1561,9 @@ function expireStaleRedirects<T extends { clientId: string; redirectUri: string;
 
 /**
  * ¿Admite la regla vigente el redirect de este pendiente? Si no, deja en el
- * log una línea con qué se hizo con él (`outcome`) y su `client_id`, nada más
- * del cliente (ni el redirect).
+ * log una línea con qué se hizo con él (`outcome`), por qué
+ * (`unadmittedRedirectReason`) y su `client_id`, nada más del cliente (ni el
+ * redirect).
  */
 function redirectStillAdmitted(
 	item: { clientId: string; redirectUri: string },
@@ -1585,20 +1573,35 @@ function redirectStillAdmitted(
 ): boolean {
 	if (validStoredRedirect(item.clientId, item.redirectUri, registeredClients)) return true;
 	console.error(
-		`[lumbre-mcp-oauth] almacén: pendiente (${kind}) ${outcome}, su redirect_uri ya no se admite ` +
+		`[lumbre-mcp-oauth] almacén: pendiente (${kind}) ${outcome}, ${unadmittedRedirectReason(item.clientId, registeredClients)} ` +
 			`(client_id ${item.clientId.slice(0, 200)})`
 	);
 	return false;
 }
 
+/** Por qué no se admite el redirect de un pendiente: su cliente DCR ya no
+ *  está registrado (caducó o lo expulsó el tope), o la regla no lo admite. */
+function unadmittedRedirectReason(clientId: string, registeredClients: readonly RegisteredClient[]): string {
+	const unregistered = isRegisteredClientId(clientId) && !registeredClients.some((client) => client.clientId === clientId);
+	return unregistered ? 'su registro DCR ya no existe' : 'su redirect_uri ya no se admite';
+}
+
 /**
- * Retira los pendientes cuyo redirect ya no admite el registro que queda en
- * el almacén (B2 de la revisión de seguridad del 30 nov 2026). `/authorize`
- * valida el cliente DCR con una lectura previa, y lo que lo guarda (la
- * solicitud, y luego su código) llega después de una llamada a Lumbre: si
- * entre medias la expulsión FIFO quita el registro, el mutador guardaría un
- * pendiente de un cliente que ya no existe. Lo llama `mutateStore` DESPUÉS del
- * mutador, así cubre a todos los que guardan un pendiente. Los códigos salen
+ * Retira los pendientes (solicitudes y códigos) cuyo redirect ya no admite el
+ * registro que queda en el almacén. Es la única vía por la que salen los de
+ * un cliente DCR que se va, caducado o expulsado por el tope: no pueden
+ * quedar colgando, porque su redirect solo se valida contra un registro que
+ * ya no existe. Los grants no se tocan: no guardan redirect y el registro no
+ * autentica a nadie (el refresh y el backchannel, sí).
+ *
+ * `mutateStore` la pasa dos veces. En el housekeeping, antes del mutador, para
+ * que ningún mutador vea el pendiente de un registro que acaba de caducar. Y
+ * DESPUÉS del mutador (B2 de la revisión de seguridad del 30 nov 2026):
+ * `/authorize` valida el cliente con una lectura previa, y la solicitud (luego
+ * su código) se guarda tras una llamada a Lumbre; si entre medias la
+ * expulsión FIFO quita el registro, el mutador guardaría un pendiente de un
+ * cliente que ya no existe. Esa pasada también cubre al que expulsa
+ * (`persistRegisteredClient`) y a cualquier mutador futuro. Los códigos salen
  * por `retireCodes`, con su credencial a la outbox; su refresh de Sumego lo
  * revoca `mutateStore` igual que el de una solicitud. Devuelve si quitó algo.
  */
@@ -2915,6 +2918,11 @@ export class OAuthService {
 				burned = true;
 				await this.discardSumegoTransaction(consumed.requestId).catch(() => undefined);
 			}
+			// Si el paso a `consent` falló DESPUÉS del `rename`, la solicitud
+			// descartada ya guardaba este refresh y `mutateStore` también lo
+			// revoca: dos revocaciones del mismo token, inofensivas (RFC 7009
+			// §2.2: un token ya revocado responde 200). No se puede omitir esta,
+			// porque si falló ANTES del `rename` es la única.
 			if (orphanRefresh) this.revokeSumegoRefreshLater(orphanRefresh);
 			sumegoErrorPage(res, error, burned);
 		} finally {
@@ -2991,7 +2999,7 @@ export class OAuthService {
 				throw new OAuthError('invalid_request', SUMEGO_PERSON_MESSAGES.otherBrowser, 403);
 			}
 			let consumed: StoredAuthorizationRequest | undefined;
-			await this.mutateStore((store, pass) => {
+			await this.mutateStore((store, transfer) => {
 				const found = store.authorizationRequests.find(
 					(item) => item.requestId === requestId && item.sumego?.phase === 'consent'
 				);
@@ -3007,7 +3015,7 @@ export class OAuthService {
 				store.authorizationRequests = store.authorizationRequests.filter((item) => item.requestId !== requestId);
 				// Su refresh lo lleva `orphanRefresh` al código, o a Sumego si
 				// el flujo acaba sin código.
-				pass.takeSumegoRefresh(found.requestId);
+				transfer.takeFromRequest(found.requestId);
 				return true;
 			});
 			if (!consumed) {
@@ -3381,9 +3389,9 @@ export class OAuthService {
 			expiresAt: now + REGISTERED_CLIENT_TTL_MS
 		};
 		await this.mutateStore((store) => {
-			const evicted = new Set<string>();
-			while (store.registeredClients.length >= MAX_REGISTERED_CLIENTS) evicted.add(store.registeredClients.shift()!.clientId);
-			retirePendingsOfClients(store, evicted, now);
+			// Los pendientes del expulsado los retira `mutateStore` en esta misma
+			// pasada, después del mutador (`retireUnadmittedPendings`).
+			while (store.registeredClients.length >= MAX_REGISTERED_CLIENTS) store.registeredClients.shift();
 			store.registeredClients.push(client);
 			return true;
 		});
@@ -3843,7 +3851,7 @@ export class OAuthService {
 	 * huella de notas (`forgetNotesSeenOfRetired`): lo llama `mutateStore` tras
 	 * confirmar la escritura, así cubre todos los caminos. No cuentan una
 	 * rotación (la credencial sigue en el almacén y el refresh viejo ya lo
-	 * invalidó Sumego) ni lo que un mutador se llevó (`taken`, ver `StorePass`).
+	 * invalidó Sumego) ni lo que un mutador se llevó (`taken`, ver `RefreshTransfer`).
 	 * `seen` puede repetir un portador: se revoca una vez.
 	 */
 	private async revokeSumegoRefreshOfRetired(
@@ -3852,6 +3860,10 @@ export class OAuthService {
 		taken: ReadonlySet<string>
 	): Promise<void> {
 		const held = sumegoRefreshHolderKeys(store);
+		// Por portador, y es defensivo: hoy un portador que sale aparece en las
+		// dos instantáneas de `mutateStore` con el mismo refresh. Si alguna vez
+		// difirieran (un mutador que rota y retira en la misma pasada), gana la
+		// última, la de después del mutador, que es el refresh vivo en Sumego.
 		const retired = new Map(
 			seen.filter((item) => !held.has(item.holderKey) && !taken.has(item.holderKey)).map((item) => [item.holderKey, item])
 		);
@@ -4776,15 +4788,10 @@ export class OAuthService {
 		const closedBefore = store.closedSumegoSessions.length;
 		store.closedSumegoSessions = store.closedSumegoSessions.filter((item) => item.expiresAt > now);
 		const registeredBefore = store.registeredClients.length;
-		const expiredClientIds = new Set(
-			store.registeredClients.filter((client) => client.expiresAt <= now).map((client) => client.clientId)
-		);
-		if (expiredClientIds.size > 0) {
-			// En el MISMO mutador que la poda del registro: ver
-			// `retirePendingsOfClients`.
-			store.registeredClients = store.registeredClients.filter((client) => client.expiresAt > now);
-			retirePendingsOfClients(store, expiredClientIds, now);
-		}
+		store.registeredClients = store.registeredClients.filter((client) => client.expiresAt > now);
+		// En la MISMA pasada que la poda del registro, y antes del mutador: ver
+		// `retireUnadmittedPendings`.
+		swept = retireUnadmittedPendings(store, now) || swept;
 		return (
 			swept ||
 			usedBefore !== store.usedRefreshTokens.length ||
@@ -4796,7 +4803,7 @@ export class OAuthService {
 		);
 	}
 
-	private async mutateStore(mutator: (store: OAuthStore, pass: StorePass) => boolean): Promise<boolean> {
+	private async mutateStore(mutator: (store: OAuthStore, transfer: RefreshTransfer) => boolean): Promise<boolean> {
 		let failure: unknown;
 		let changed = false;
 		this.writeQueue = this.writeQueue.then(async () => {
@@ -4807,7 +4814,7 @@ export class OAuthService {
 			// pasó por el almacén en esta pasada, y lo que el mutador se llevó.
 			const sumegoSeen: SumegoRefreshHolder[] = [];
 			const sumegoTaken = new Set<string>();
-			const pass: StorePass = { takeSumegoRefresh: (requestId) => sumegoTaken.add(requestHolderKey(requestId)) };
+			const transfer: RefreshTransfer = { takeFromRequest: (requestId) => sumegoTaken.add(requestHolderKey(requestId)) };
 			let written: OAuthStore | undefined;
 			try {
 				const store = await this.loadStore();
@@ -4816,7 +4823,7 @@ export class OAuthService {
 				sumegoSeen.push(...sumegoRefreshHolders(store));
 				const now = this.now();
 				const housekeeping = this.sweepExpired(store, now);
-				changed = mutator(store, pass) || housekeeping;
+				changed = mutator(store, transfer) || housekeeping;
 				// Lo que el mutador acaba de guardar también puede salir en esta
 				// misma pasada (`retireUnadmittedPendings`): su refresh tiene que
 				// constar antes.
@@ -4869,7 +4876,10 @@ export class OAuthService {
 			// entre el estado que se acaba de escribir y la comprobación de que
 			// nadie más usa esa credencial.
 			if (written) await this.forgetNotesSeenOfRetired(heldBefore, written);
-			if (written) await this.revokeSumegoRefreshOfRetired(sumegoSeen, written, sumegoTaken);
+			// Lo traspasado solo cuenta si quien llama recibe éxito: si un paso
+			// posterior al `rename` falla, la solicitud ya no está en disco y
+			// quien la sacó no recibe nada que llevarse, así que se revoca aquí.
+			if (written) await this.revokeSumegoRefreshOfRetired(sumegoSeen, written, failure ? new Set<string>() : sumegoTaken);
 		});
 		await this.writeQueue;
 		if (failure) throw failure;

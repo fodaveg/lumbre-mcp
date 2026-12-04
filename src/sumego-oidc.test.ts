@@ -7,9 +7,10 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHttpApp } from './http.js';
 import { BackchannelError } from './lumbre-oauth-backchannel.js';
-import { OAUTH_CALLBACK, OAUTH_ISSUER, OAUTH_RESOURCE, OAUTH_SCOPE, OAuthService } from './oauth.js';
+import { OAUTH_CALLBACK, OAUTH_ISSUER, OAUTH_RESOURCE, OAUTH_SCOPE, OAuthService, type PersistenceStep } from './oauth.js';
 import { SUMEGO_PERSON_MESSAGES, exchangeFailure } from './sumego-messages.js';
 import { closeServers } from './test-support/close-servers.js';
+import { VIBE_REDIRECT, fillRegistryBehindOldest, vibeRegistration } from './test-support/dcr-registry.js';
 import {
 	BACKCHANNEL_LOGOUT_EVENT,
 	OidcError,
@@ -328,7 +329,11 @@ interface Harness {
 	clock: { now: number };
 	clientName: string;
 	/** Costuras del servicio que un test puede enganchar. */
-	hooks: { renewalJoined?: () => void };
+	hooks: {
+		renewalJoined?: () => void;
+		/** Cada paso de la escritura del almacén (`persistenceStep`); lanzar aquí simula un fallo de disco. */
+		persistenceStep?: (step: PersistenceStep) => void;
+	};
 }
 
 const servers: Server[] = [];
@@ -374,7 +379,8 @@ function serviceFor(
 		now: () => h.clock.now,
 		backchannelSecret: BACKCHANNEL_SECRET,
 		login,
-		sumegoRenewalJoined: () => h.hooks.renewalJoined?.()
+		sumegoRenewalJoined: () => h.hooks.renewalJoined?.(),
+		persistenceStep: (step) => h.hooks.persistenceStep?.(step)
 	});
 }
 
@@ -1610,23 +1616,42 @@ describe('el refresh de Sumego de una solicitud en consentimiento se revoca si l
 	// B1 de la revisión de seguridad del 30 nov 2026: la solicitud guarda el
 	// refresh desde la vuelta de Sumego hasta el POST del consentimiento, y
 	// si salía del almacén por otro camino ese refresh quedaba vivo en Sumego.
-	const VIBE_REDIRECT = 'http://127.0.0.1:47823/callback';
 
 	/** Da de alta un cliente DCR (Mistral Vibe) y devuelve su `client_id`. */
 	async function registerVibe(h: Harness): Promise<string> {
 		const response = await fetch(`${h.baseUrl}/register`, {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({
-				client_name: 'Mistral Vibe',
-				redirect_uris: [VIBE_REDIRECT],
-				grant_types: ['authorization_code', 'refresh_token'],
-				response_types: ['code'],
-				token_endpoint_auth_method: 'none'
-			})
+			body: JSON.stringify(vibeRegistration())
 		});
 		expect(response.status).toBe(201);
 		return ((await response.json()) as { client_id: string }).client_id;
+	}
+
+	/**
+	 * Un cliente DCR que es el más antiguo de un registro lleno, y otro
+	 * servicio sobre ese almacén (el primero tiene la caché de antes de
+	 * llenarlo). `evict` da de alta otro cliente, que lo expulsa (FIFO).
+	 */
+	async function oldestOfFullRegistry(h: Harness): Promise<{ fresh: Harness; clientId: string; evict: () => Promise<void> }> {
+		const clientId = await registerVibe(h);
+		await fillRegistryBehindOldest(storePathOf(h));
+		const service = serviceFor(h, h.stateDir, SUMEGO_LOGIN);
+		const fresh: Harness = { ...h, service, baseUrl: await listen(service) };
+		const evict = async () => {
+			await registerVibe(fresh);
+		};
+		return { fresh, clientId, evict };
+	}
+
+	/** Ejecuta `action` la primera vez que se llama, y nada las siguientes. */
+	function once(action: () => Promise<void>): () => Promise<void> {
+		let pending = true;
+		return async () => {
+			if (!pending) return;
+			pending = false;
+			await action();
+		};
 	}
 
 	it('al caducar: el consentimiento tardío revoca en Sumego el refresh que guardaba', async () => {
@@ -1654,7 +1679,7 @@ describe('el refresh de Sumego de una solicitud en consentimiento se revoca si l
 		expect((await readStore(h)).authorizationRequests).toEqual([]);
 	});
 
-	it('de un registro DCR caducado: `retirePendingsOfClients` la retira y revoca su refresh', async () => {
+	it('de un registro DCR caducado: `retireUnadmittedPendings` la retira y revoca su refresh', async () => {
 		const h = await harness();
 		const clientId = await registerVibe(h);
 		await reachConsent(h, ANA, { client_id: clientId, redirect_uri: VIBE_REDIRECT });
@@ -1688,6 +1713,51 @@ describe('el refresh de Sumego de una solicitud en consentimiento se revoca si l
 		await h.service.whenWritesSettled();
 		expect(h.idp.revokedRefresh).toEqual([]);
 		expect((await storedGrants(h))[0]!.sumegoRefresh).toBeDefined();
+	});
+
+	it('si el consentimiento falla después del rename, el refresh que se llevaba se revoca', async () => {
+		// La solicitud ya salió del disco, pero quien la sacó recibe un error y
+		// nunca llega a llevar el refresh al código: el traspaso no cuenta.
+		const h = await harness();
+		const page = await reachConsent(h);
+		const refresh = h.idp.liveRefreshOf(ANA)!;
+		h.hooks.persistenceStep = (step) => {
+			if (step !== 'store-renamed') return;
+			h.hooks.persistenceStep = undefined;
+			throw new Error('fallo de disco simulado después del rename');
+		};
+		expect((await consent(h, { request: page.request, csrf: page.csrf, decision: 'allow' }, page.cookie)).status).toBe(500);
+		await h.service.whenWritesSettled();
+		expect(h.idp.revokedRefresh).toEqual([refresh]);
+		expect(h.lumbre.sumegoExchanges).toHaveLength(0);
+	});
+
+	it('expulsión FIFO durante el canje con Lumbre: el código nace y sale en la misma pasada, y su refresh se revoca una vez', async () => {
+		const h = await harness();
+		const { fresh, clientId, evict } = await oldestOfFullRegistry(h);
+		const page = await reachConsent(fresh, ANA, { client_id: clientId, redirect_uri: VIBE_REDIRECT });
+		const refresh = h.idp.liveRefreshOf(ANA)!;
+		fresh.lumbre.beforeSumegoExchange = once(evict);
+		expect((await consent(fresh, { request: page.request, csrf: page.csrf, decision: 'allow' }, page.cookie)).status).toBe(302);
+		await fresh.service.whenWritesSettled();
+		const persisted = await readStore(fresh);
+		expect(persisted.registeredClients.some((client) => client.clientId === clientId)).toBe(false);
+		expect(persisted.authorizationCodes).toEqual([]);
+		expect(h.idp.revokedRefresh).toEqual([refresh]);
+	});
+
+	it('expulsión FIFO durante el canje del code con Sumego: la solicitud sale y el refresh recién emitido se revoca una vez', async () => {
+		const h = await harness();
+		const { fresh, clientId, evict } = await oldestOfFullRegistry(h);
+		const { location, cookie } = await startLogin(fresh, { client_id: clientId, redirect_uri: VIBE_REDIRECT });
+		const { code, state } = h.idp.issueCode(location);
+		h.idp.beforeCodeResponse = once(evict);
+		expect((await callback(fresh, { code, state, iss: h.idp.issuer }, cookie)).status).toBe(400);
+		await fresh.service.whenWritesSettled();
+		expect((await readStore(fresh)).authorizationRequests).toEqual([]);
+		// El único refresh que emitió Sumego, revocado una sola vez: ya no queda vivo.
+		expect(h.idp.revokedRefresh).toHaveLength(1);
+		expect(h.idp.liveRefreshOf(ANA)).toBeUndefined();
 	});
 });
 
