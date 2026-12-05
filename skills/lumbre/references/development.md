@@ -50,6 +50,12 @@ y no cierres hasta resolver el feedback. El agente nunca completa el checkbox en
 del usuario. Sin esta extensión, distingue cancelada, bloqueada, aplazada y backlog
 mediante las superficies nativas.
 
+Si el trabajo pertenece a un objetivo de Fragua y el cliente expone sus tools, la entrega
+sigue [fragua.md](fragua.md). Los estados casan así: `@done` en Lumbre es parte del agente
+hecha; la decisión es del PM en Fragua; un `@not-done` puede venir de una devolución en
+Fragua, y esa devolución puede no escribirlo, así que al retomar se mira también el estado
+del objetivo allí.
+
 ## Lo que ve el usuario: el tablero
 
 La app tiene una vista opcional, el tablero de agentes, que agrupa las tareas por la

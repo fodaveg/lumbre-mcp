@@ -34,7 +34,8 @@ Añade solo las extensiones necesarias:
   evidencia y checkpoints. Está apagado por defecto; se activa por petición
   explícita, al crear tareas de trabajo que hará un agente, al continuar o gestionar
   trabajo de una tarea ya adherida al flujo, o por una regla vigente del repo. Leer o resumir esa tarea sigue siendo lectura.
-  Lee [references/development.md](references/development.md).
+  Lee [references/development.md](references/development.md). Si el trabajo es de un
+  objetivo de Fragua, la entrega va por [references/fragua.md](references/fragua.md).
 - **Proyecto/release**: relacionar tareas con git, gates, revisión, documentación o
   despliegue. Lee primero las reglas vivas del repo y después
   [references/project-release.md](references/project-release.md).
