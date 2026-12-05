@@ -27,9 +27,9 @@ en exclusiva con `objective`, el parámetro `lumbreTask`: el `taskId` de la prin
 1. Lee el objetivo con `fragua_get_objective`: aceptación, principal y subtareas de Lumbre,
    fichas de entrega, decisiones con su motivo y preguntas con su respuesta.
 2. Fíate del estado de Fragua (`objective.status`: `delivered`, `accepted` o `returned`),
-   no solo de la marca de Lumbre. Una devolución puede llegar sin orden a Lumbre
-   (`lumbreOrderSkipped`: `no_principal` o `principal_unread`) y entonces `@not-done` no
-   aparece. Al retomar, mira siempre `objective.status`.
+   no solo de la marca de Lumbre. Una devolución puede no escribir `@not-done`
+   en Lumbre: verás `objective.status` en `returned` sin esa marca. Al retomar, mira
+   siempre `objective.status`.
 3. Resérvalo con `fragua_reservations` (op `acquire` con `id` (uuid v4 estable) y
    `objective`, sin `scope`). La reserva no da permisos.
 
@@ -111,10 +111,13 @@ principal en Lumbre. Aceptar no cierra nada en Lumbre.
 ## Devolución
 
 El PM devuelve con un motivo. Fragua escribe `@not-done` en la principal de Lumbre salvo que
-no pueda (ver `lumbreOrderSkipped` arriba). Antes de reabrir:
+no pueda (ver "Antes de empezar y al retomar"). Antes de reabrir:
 
-1. Lee el motivo: `review.decisions[0].reason` de `fragua_get_objective` (la vigente es la
-   más nueva) o `fragua_list_review_decisions` con `objective`, y las preguntas respondidas.
+1. Lee el motivo: en `review.decisions` de `fragua_get_objective` (o con
+   `fragua_list_review_decisions` con `objective`) busca la decisión con `releasedAt` nulo
+   y lee su `reason`; con `objective.status` en `returned`, esa es la vigente. La lista va
+   de la más nueva a la más antigua e incluye las liberadas, así que lo habitual es que sea
+   `decisions[0]`, pero no lo des por hecho. Lee también las preguntas respondidas.
 2. Trata `@not-done` como dice [development.md](development.md) y pasa a `@wip` si corriges ya.
 3. Al terminar, entrega una ficha nueva: libera la decisión vigente y el objetivo vuelve a
    `delivered`.

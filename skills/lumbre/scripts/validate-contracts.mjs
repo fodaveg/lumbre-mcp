@@ -251,7 +251,8 @@ invariant(
   "FRAGUA_RETURN_REASON_READ_BEFORE_REOPENING",
   hasAll(normalizedFragua, [
     /antes de reabrir/i,
-    /review\.decisions\[0\]\.reason/,
+    /releasedAt/,
+    /`reason`/,
     /ficha nueva/i,
   ]),
   "the reason of a return must be read before reopening, and the fix delivered as a new form",
@@ -260,9 +261,9 @@ invariant(
   "FRAGUA_TRUSTS_OBJECTIVE_STATUS_NOT_ONLY_THE_MARK",
   hasAll(normalizedFragua, [
     /objective\.status/,
+    /returned/,
     /no solo de la marca/i,
-    /lumbreOrderSkipped/,
-  ]),
+  ]) && !/lumbreOrderSkipped/.test(fragua),
   "a return can reach Fragua without writing @not-done, so resuming must check objective.status",
 );
 invariant(
