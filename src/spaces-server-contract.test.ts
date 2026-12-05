@@ -189,7 +189,8 @@ describe('C5 contra df6ab2983 — cuenta personal con LUMBRE_SPACES apagado', ()
 		['list_tasks', { notes: 'none' }],
 		['list_tasks', { scope: 'all', notes: 'full' }],
 		['list_tasks', { list: 'Trabajo' }],
-		['add_task', { text: 'Alta', listId: PERSONAL_LIST }],
+		// `clientTaskId` fijo: sin él cada llamada genera un uuid y el texto/cuerpo difieren.
+		['add_task', { text: 'Alta', listId: PERSONAL_LIST, clientTaskId: '33333333-3333-4333-8333-333333333333' }],
 		['mutate_tasks', { ops: [{ op: 'complete', taskId: TASK }] }]
 	])('%s %j: mismo texto y mismas peticiones que con un servidor anterior', async (name, args) => {
 		const now = fakeLumbre({ ...flagOff(), write: batchOk });
@@ -382,7 +383,16 @@ describe('C5 contra df6ab2983 — espacio compartido con agentAccess', () => {
 		expect(isError).toBe(true);
 		expect(text).toContain(ASSIGNEE_REJECTED_ERROR);
 		expect(fake.calls.map((c) => [c.path, c.body])).toEqual([
-			['/api/ingest', { text: 'Alta', listId: PERSONAL_LIST, assigneeId: MEMBER_OTHER, literal: true }]
+			[
+				'/api/ingest',
+				{
+					text: 'Alta',
+					listId: PERSONAL_LIST,
+					assigneeId: MEMBER_OTHER,
+					clientTaskId: expect.any(String),
+					literal: true
+				}
+			]
 		]);
 	});
 

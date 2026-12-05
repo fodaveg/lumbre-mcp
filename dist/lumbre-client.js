@@ -162,17 +162,20 @@ export function somedayConflictError(input) {
  *  sincronizar. Devuelve los `notices` para que la tool se los cuente al
  *  modelo (MC1 del audit de paridad: antes se tiraban). `literal: true`
  *  SIEMPRE (tarea cd39f028, 2026-09-24, ver el JSDoc de `AddTaskInput.literal`):
- *  el llamante no lo controla, se fuerza aquí sin mirar `input`. */
+ *  el llamante no lo controla, se fuerza aquí sin mirar `input`. Manda
+ *  siempre un `clientTaskId` (el del llamante o `randomUUID()`) y lo devuelve
+ *  como `taskId`: así reintentar con el mismo id no duplica la tarea. */
 export async function addTask(config, input) {
+    const taskId = input.clientTaskId ?? randomUUID();
     const body = await request(config, '/api/ingest', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ ...withoutFalseSomeday(input), literal: true })
+        body: JSON.stringify({ ...withoutFalseSomeday(input), clientTaskId: taskId, literal: true })
     });
     if (!body || typeof body !== 'object' || body.ok !== true) {
         throw new LumbreApiError('Lumbre no confirmó la ingesta (respuesta inesperada).');
     }
-    return { notices: readNotices(body) };
+    return { taskId, notices: readNotices(body) };
 }
 /** Tope de `?limit=` de `GET /api/tasks` (`MAX_LIMIT` en el servidor; sin
  *  `limit` aplica 200 y corta EN SILENCIO tras ordenar). `list_tasks` lo pide

@@ -306,7 +306,7 @@ describe('C5-g — asignación, altas y éxito parcial', () => {
 		const input = { text: 'Alta', listId: LIST, assigneeId: MEMBER };
 		const result = await (await client()).callTool({ name, arguments: name === 'add_task' ? input : { ops: [{ op: 'add_task', ...input }] } });
 		expect(result.isError).not.toBe(true); expect(text(result)).toContain('aviso del servidor');
-		expect(body).toEqual(name === 'add_task' ? { ...input, literal: true } : { ops: [{ type: 'ingest', task: { ...input, literal: true } }] });
+		expect(body).toEqual(name === 'add_task' ? { ...input, clientTaskId: expect.any(String), literal: true } : { ops: [{ type: 'ingest', task: { ...input, literal: true } }] });
 	});
 
 	it('organize señala mutate_tasks para set_assignee ajena y no escribe', async () => {

@@ -150,8 +150,9 @@ retención en «Qué guarda el relé»).
   materializa en el servidor en la misma petición; tus dispositivos la reciben
   al sincronizar. La respuesta reenvía los avisos de la app (`notices`), por
   ejemplo si el proyecto pedido estaba borrado y la tarea fue a la Bandeja.
-  NO devuelve el id de la tarea: si lo necesitas, usa la op `add_task` de
-  `mutate_tasks`, que sí lo devuelve.
+  Acepta un `clientTaskId` (uuid) opcional o lo genera, y lo devuelve como id
+  de la tarea; reintentar con el mismo `clientTaskId` no la duplica (solo
+  cubre altas).
   `text` se guarda TAL CUAL (`literal: true` SIEMPRE, tarea `cd39f028`,
   2026-09-24 — el conector lo fuerza, no es un campo que el modelo controle):
   la app NO interpreta fecha, hora, prioridad, `!`/`!!`, «cada …», `$Lista` ni

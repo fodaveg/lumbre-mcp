@@ -938,15 +938,20 @@ describe('runBatch', () => {
 	});
 });
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 describe('addTask / mutateTask — resultado real (MC1)', () => {
 	it('addTask devuelve los notices de /api/ingest', async () => {
 		mockFetchJson({ ok: true, notices: ['Fue a la Bandeja'] });
-		await expect(addTask(config, { text: 'a' })).resolves.toEqual({ notices: ['Fue a la Bandeja'] });
+		await expect(addTask(config, { text: 'a' })).resolves.toEqual({
+			taskId: expect.stringMatching(UUID_PATTERN),
+			notices: ['Fue a la Bandeja']
+		});
 	});
 
 	it('addTask sin notices (servidor que no los manda) devuelve []', async () => {
 		mockFetchJson({ ok: true });
-		await expect(addTask(config, { text: 'a' })).resolves.toEqual({ notices: [] });
+		await expect(addTask(config, { text: 'a' })).resolves.toMatchObject({ notices: [] });
 	});
 
 	it('addTask manda SIEMPRE `literal: true` a /api/ingest, aunque el llamante no lo pida (tarea cd39f028)', async () => {
@@ -957,6 +962,32 @@ describe('addTask / mutateTask — resultado real (MC1)', () => {
 		await addTask(config, { text: 'a', list: 'Casa' });
 		const body = JSON.parse(String((fetchSpy.mock.calls[0][1] as RequestInit).body)) as Record<string, unknown>;
 		expect(body).toMatchObject({ text: 'a', list: 'Casa', literal: true });
+	});
+
+	it('addTask sin `clientTaskId` genera un uuid, lo manda a /api/ingest y lo devuelve como `taskId`', async () => {
+		const fetchSpy = vi.fn().mockResolvedValue(
+			new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+		);
+		vi.stubGlobal('fetch', fetchSpy);
+		const { taskId } = await addTask(config, { text: 'a' });
+		const body = JSON.parse(String((fetchSpy.mock.calls[0][1] as RequestInit).body)) as Record<string, unknown>;
+		expect(taskId).toMatch(UUID_PATTERN);
+		expect(body.clientTaskId).toBe(taskId);
+	});
+
+	it('addTask con `clientTaskId` manda y devuelve ESE id; dos llamadas con el mismo id mandan el mismo', async () => {
+		const clientTaskId = 'aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb';
+		const fetchSpy = vi.fn().mockImplementation(async () =>
+			new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })
+		);
+		vi.stubGlobal('fetch', fetchSpy);
+		const first = await addTask(config, { text: 'a', clientTaskId });
+		const second = await addTask(config, { text: 'a', clientTaskId });
+		const sentIds = fetchSpy.mock.calls.map(
+			([, init]) => (JSON.parse(String((init as RequestInit).body)) as { clientTaskId: string }).clientTaskId
+		);
+		expect([first.taskId, second.taskId]).toEqual([clientTaskId, clientTaskId]);
+		expect(sentIds).toEqual([clientTaskId, clientTaskId]);
 	});
 
 	it('mutateTask devuelve el outcome y los notices de /api/mutations', async () => {

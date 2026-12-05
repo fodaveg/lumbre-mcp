@@ -392,6 +392,11 @@ describe('tools/list — superficie completa', () => {
 		// C5-g: 28.390 caracteres (+870): espacios/asignación y alcance personal de refresh.
 		// Techo = medido + ~1%; sigue sin herramientas nuevas.
 		// Recortado a 27.800 (fuente única) tras fallar el smoke remoto con 28.685.
+		// Re-medido el 2026-12-05 (M1, `clientTaskId` en `add_task`: id idempotente
+		// que la respuesta devuelve; la description de la tool ya no dice que NO
+		// trae el id): 27.876 caracteres (+77 sobre los 27.799 de antes, que ya
+		// rozaban el techo). Techo 27.800 -> 27.880: solo el aumento mínimo
+		// imprescindible, con 4 caracteres de holgura.
 		// El techo vive en `tools-list-ceiling.ts` (lo comparte el smoke remoto).
 		const size = JSON.stringify(tools).length;
 		expect(size).toBeLessThanOrEqual(CHAR_CEILING);
@@ -3609,6 +3614,42 @@ describe('resultado real por op (MC1) y recurrencia completa (MC3)', () => {
 		const result = await client.callTool({ name: 'add_task', arguments: { text: 'Comprar leche' } });
 		expect(result.isError).not.toBe(true);
 		expect(bodyOf(fetchSpy, '/api/ingest')).toMatchObject({ text: 'Comprar leche', literal: true });
+	});
+
+	it('add_task (tool): sin `clientTaskId` manda un uuid generado a /api/ingest y lo devuelve en la respuesta', async () => {
+		const fetchSpy = vi.fn().mockResolvedValue(jsonResponse({ ok: true }));
+		vi.stubGlobal('fetch', fetchSpy);
+		const client = await buildClient();
+		const text = resultText(await client.callTool({ name: 'add_task', arguments: { text: 'a' } }));
+		const { clientTaskId } = bodyOf(fetchSpy, '/api/ingest') as { clientTaskId: string };
+		expect(clientTaskId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+		expect(text).toContain(`(id: ${clientTaskId})`);
+	});
+
+	it('add_task (tool): con `clientTaskId` manda y devuelve ESE id, también al repetir; `literal: true` sigue forzado', async () => {
+		const clientTaskId = 'aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb';
+		const fetchSpy = vi.fn().mockImplementation(async () => jsonResponse({ ok: true }));
+		vi.stubGlobal('fetch', fetchSpy);
+		const client = await buildClient();
+		const texts = [
+			resultText(await client.callTool({ name: 'add_task', arguments: { text: 'a', clientTaskId } })),
+			resultText(await client.callTool({ name: 'add_task', arguments: { text: 'a', clientTaskId } }))
+		];
+		for (const text of texts) expect(text).toContain(`(id: ${clientTaskId})`);
+		const bodies = fetchSpy.mock.calls.map(([, init]) => JSON.parse(String((init as RequestInit).body)));
+		expect(bodies).toEqual([
+			{ text: 'a', clientTaskId, literal: true },
+			{ text: 'a', clientTaskId, literal: true }
+		]);
+	});
+
+	it('add_task (tool): un `clientTaskId` que no es uuid se rechaza SIN llamar a la red', async () => {
+		const fetchSpy = vi.fn().mockResolvedValue(jsonResponse({ ok: true }));
+		vi.stubGlobal('fetch', fetchSpy);
+		const client = await buildClient();
+		const result = await client.callTool({ name: 'add_task', arguments: { text: 'a', clientTaskId: 'no-es-uuid' } });
+		expect(result.isError).toBe(true);
+		expect(fetchSpy).not.toHaveBeenCalled();
 	});
 
 	it('mutate_tasks op add_task: manda SIEMPRE `literal: true` a /api/batch, misma tarea cd39f028', async () => {

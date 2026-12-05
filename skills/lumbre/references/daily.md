@@ -48,8 +48,8 @@ Si la petición no dice dónde ni cómo agrupar, el comportamiento por defecto e
    de un audit, la nota del audit, la spec o el plan se guarda y se vincula al destino
    de las tareas según [destinations.md](destinations.md), que fija la mecánica.
 5. **Id de lo creado.** Si después necesitas el id (añadir subtareas, citarla o cambiar
-   su estado), crea con la op `add_task` de `mutate_tasks`, que lo devuelve; la tool
-   `add_task` suelta no.
+   su estado), crea con la op `add_task` de `mutate_tasks` o con la tool `add_task`
+   suelta: ambas lo devuelven.
 6. **Subtareas.** Una subtarea nace solo con texto, y los `#tags` escritos en ese texto
    se capturan como tags y desaparecen del texto: no escribas `#` en el texto de una
    subtarea salvo que quieras ese tag. Después se edita como una tarea completa: fecha con

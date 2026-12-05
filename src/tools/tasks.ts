@@ -94,9 +94,13 @@ export function registerTaskTools(server: McpServer, ctx: ToolCtx) {
 		{
 			annotations: { destructiveHint: false },
 			description:
-				'Añade una tarea nueva a Lumbre. La respuesta trae los avisos de la app pero NO el id ' +
-				'de la tarea: si lo necesitas, usa la op add_task de mutate_tasks.',
+				'Añade una tarea nueva a Lumbre. La respuesta trae su id y los avisos de la app.',
 			inputSchema: {
+				clientTaskId: z
+					.string()
+					.guid()
+					.optional()
+					.describe('Id (uuid) propuesto; repetirlo no duplica la tarea. Sin él se genera y se devuelve'),
 				text: z
 					.string()
 					.min(1)
@@ -160,13 +164,13 @@ export function registerTaskTools(server: McpServer, ctx: ToolCtx) {
 				if (reserved.length > 0) return errorResult(new Error(reservedStatusTagsError(reserved)));
 				const clash = somedayConflictError(input);
 				if (clash !== null) return errorResult(new Error(clash));
-				const { notices } = await addTask(ctx.config, input);
+				const { taskId, notices } = await addTask(ctx.config, input);
 				// Los `notices` de `/api/ingest` cuentan los desvíos que aplicó la app
 				// (MC1 del audit de paridad, 23 sep 2026: antes se tiraban y el modelo
 				// daba por buena una tarea que había acabado en la Bandeja).
 				const noticeBlock = formatOutcomeReport([], notices);
 				return textResult(
-					`Tarea añadida a Lumbre: “${input.text}”.${noticeBlock !== '' ? `\n${noticeBlock}` : ''}`
+					`Tarea añadida a Lumbre: “${input.text}” (id: ${taskId}).${noticeBlock !== '' ? `\n${noticeBlock}` : ''}`
 				);
 			} catch (err) {
 				return errorResult(err);

@@ -544,8 +544,20 @@ export function somedayConflictError(input: {
 	);
 }
 
-/** Lo que devuelve `addTask`: los avisos de la app sobre la tarea creada. */
+/** Entrada de `addTask`: `AddTaskInput` más el id idempotente. Va APARTE de
+ *  `AddTaskInput` a propósito: ese tipo también es el de la op `add_task` de
+ *  `mutate_tasks` (`/api/batch`), que no expone ni manda `clientTaskId`. */
+export interface AddTaskRequest extends AddTaskInput {
+	/** Id (uuid) propuesto para la tarea. Repetir el mismo id no la duplica
+	 *  (la app deduplica por él). Ausente = `addTask` genera uno. */
+	clientTaskId?: string;
+}
+
+/** Lo que devuelve `addTask`: el id de la tarea y los avisos de la app. */
 export interface AddTaskResult {
+	/** Id de la tarea creada: el `clientTaskId` que vino o el generado.
+	 *  `/api/ingest` no lo devuelve, por eso lo fija el cliente antes de enviar. */
+	taskId: string;
 	/** `notices` de `/api/ingest`: desvíos que la app aplicó al materializar
 	 *  (p. ej. la lista pedida no existía y la tarea fue a la Bandeja). */
 	notices: string[];
@@ -556,17 +568,20 @@ export interface AddTaskResult {
  *  sincronizar. Devuelve los `notices` para que la tool se los cuente al
  *  modelo (MC1 del audit de paridad: antes se tiraban). `literal: true`
  *  SIEMPRE (tarea cd39f028, 2026-09-24, ver el JSDoc de `AddTaskInput.literal`):
- *  el llamante no lo controla, se fuerza aquí sin mirar `input`. */
-export async function addTask(config: LumbreConfig, input: AddTaskInput): Promise<AddTaskResult> {
+ *  el llamante no lo controla, se fuerza aquí sin mirar `input`. Manda
+ *  siempre un `clientTaskId` (el del llamante o `randomUUID()`) y lo devuelve
+ *  como `taskId`: así reintentar con el mismo id no duplica la tarea. */
+export async function addTask(config: LumbreConfig, input: AddTaskRequest): Promise<AddTaskResult> {
+	const taskId = input.clientTaskId ?? randomUUID();
 	const body = await request(config, '/api/ingest', {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({ ...withoutFalseSomeday(input), literal: true })
+		body: JSON.stringify({ ...withoutFalseSomeday(input), clientTaskId: taskId, literal: true })
 	});
 	if (!body || typeof body !== 'object' || (body as { ok?: unknown }).ok !== true) {
 		throw new LumbreApiError('Lumbre no confirmó la ingesta (respuesta inesperada).');
 	}
-	return { notices: readNotices(body) };
+	return { taskId, notices: readNotices(body) };
 }
 
 /** Tope de `?limit=` de `GET /api/tasks` (`MAX_LIMIT` en el servidor; sin

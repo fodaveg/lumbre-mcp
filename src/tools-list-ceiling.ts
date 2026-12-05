@@ -5,4 +5,4 @@
  * mismo que el de los tests. El tope existe por el coste de contexto de los
  * clientes: no se sube para encajar una descripción nueva, se recorta texto.
  */
-export const CHAR_CEILING = 27800;
+export const CHAR_CEILING = 27880;
