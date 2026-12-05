@@ -30,8 +30,8 @@ en exclusiva con `objective`, el parámetro `lumbreTask`: el `taskId` de la prin
    no solo de la marca de Lumbre. Una devolución puede llegar sin orden a Lumbre
    (`lumbreOrderSkipped`: `no_principal` o `principal_unread`) y entonces `@not-done` no
    aparece. Al retomar, mira siempre `objective.status`.
-3. Resérvalo con `fragua_reservations` (op `acquire` con `objective`, sin `scope`). La
-   reserva no da permisos.
+3. Resérvalo con `fragua_reservations` (op `acquire` con `id` (uuid v4 estable) y
+   `objective`, sin `scope`). La reserva no da permisos.
 
 ## Cuándo entregar
 
@@ -56,13 +56,15 @@ vigente.
       visible cambia. El `gateSha` tiene que ser uno de los commits de `evidence`; si no,
       `delivery_report_invalid` con `reason: gate_sha_not_linked`.
   - Sin capturas.
-  - `notVerified` (0-6 líneas de 1-200): lo que NO se comprobó. Vacío declara que no queda
-    nada pendiente; no lo dejes vacío por quedar bien.
+  - `notVerified` (0-6 líneas de 1-200): lo que NO se comprobó. Vacío afirma que no queda
+    nada sin comprobar; una entrega `internal` con `notVerified` vacío se acepta sola, así
+    que no lo dejes vacío por quedar bien.
   - `evidence` (0-20): `{kind: "commit", sha (7-40 hex), message (1-200), repo?, at?}` o
     `{kind: "deploy", channel (1-60), version?, url? (https), at?}`. Es declarada: Fragua no
     la comprueba, así que no inventes ninguna.
   - `agentCost`: `{session, model, tokens, eurosCents, split?}` con el coste acumulado de la
-    sesión hasta esta entrega.
+    sesión hasta esta entrega. Para el esquema es opcional, pero las instrucciones del
+    servidor piden mandarlo: mándalo siempre.
 - Cada escritura lleva `operationId` nuevo (8-100) y `session`. Reintentar el mismo `operationId` no
   duplica.
 

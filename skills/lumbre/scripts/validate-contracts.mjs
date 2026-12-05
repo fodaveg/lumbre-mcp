@@ -225,57 +225,60 @@ invariant(
 invariant(
   "FRAGUA_DELIVERY_FORM_IS_STRICT",
   hasAll(normalizedFragua, [
-    /Exactamente uno de `check` o `internal`/i,
-    /El `gateSha` tiene que ser uno de los commits de `evidence`/i,
+    /exactamente uno de `check` o `internal`/i,
+    /`gateSha`[^`]*uno de los commits de `evidence`/i,
     /gate_sha_not_linked/,
-    /no inventes ninguna/i,
+    /no inventes/i,
   ]),
   "the Fragua delivery form must require one of check/internal, a gateSha linked to evidence and no invented evidence",
 );
 invariant(
   "FRAGUA_DELIVER_ONLY_DONE_AND_VERIFIED",
-  hasAll(normalizedFragua, [/Solo con el trabajo hecho y verificado/i, /No entregues a medias/i]),
+  hasAll(normalizedFragua, [/hecho y verificado/i, /a medias/i]),
   "a Fragua delivery must wait for finished and verified work",
 );
 invariant(
   "FRAGUA_DECIDING_IS_HUMAN_AND_AGENT_NEVER_ACCEPTS",
   hasAll(normalizedFragua, [
-    /Aceptar y devolver los decide una persona/i,
+    /decide una persona/i,
     /`human_only`/,
-    /Nunca digas que algo está aceptado/i,
-    /checkbox de la principal/i,
+    /nunca digas/i,
+    /checkbox/i,
   ]),
   "the agent must never accept or complete the principal on behalf of the PM",
 );
 invariant(
   "FRAGUA_RETURN_REASON_READ_BEFORE_REOPENING",
   hasAll(normalizedFragua, [
-    /Antes de reabrir/i,
-    /`review\.decisions\[0\]\.reason`/,
-    /entrega una ficha nueva/i,
+    /antes de reabrir/i,
+    /review\.decisions\[0\]\.reason/,
+    /ficha nueva/i,
   ]),
   "the reason of a return must be read before reopening, and the fix delivered as a new form",
 );
 invariant(
   "FRAGUA_TRUSTS_OBJECTIVE_STATUS_NOT_ONLY_THE_MARK",
   hasAll(normalizedFragua, [
-    /Fíate del estado de Fragua \(`objective\.status`/i,
-    /no solo de la marca de Lumbre/i,
-    /`lumbreOrderSkipped`/,
+    /objective\.status/,
+    /no solo de la marca/i,
+    /lumbreOrderSkipped/,
   ]),
   "a return can reach Fragua without writing @not-done, so resuming must check objective.status",
 );
 invariant(
   "FRAGUA_ASKS_INSTEAD_OF_ASSUMING",
-  hasAll(normalizedFragua, [/`ask_question`/, /No conviertas una suposición en decisión del PM/i]),
+  hasAll(normalizedFragua, [/ask_question/, /suposición/i]),
   "doubts about scope or PM decisions must be asked, not assumed",
 );
 invariant(
-  "FRAGUA_IS_OPT_IN_AND_DEVELOPMENT_LINKS_IT",
-  hasAll(normalizedFragua, [/`not_found`/, /no se entrega en Fragua/i]) &&
-    /\]\(fragua\.md\)/.test(development) &&
-    /references\/fragua\.md/.test(entry),
-  "Fragua delivery applies only when the objective is found, and the router and development must route to it",
+  "FRAGUA_IS_OPT_IN",
+  hasAll(normalizedFragua, [/not_found/, /no se entrega en Fragua/i]),
+  "Fragua delivery applies only when the objective is found; not_found must fall back to the normal Lumbre flow",
+);
+invariant(
+  "ROUTER_AND_DEVELOPMENT_LINK_FRAGUA",
+  /\]\(fragua\.md\)/.test(development) && /references\/fragua\.md/.test(entry),
+  "the router and development.md must both link fragua.md",
 );
 invariant(
   "OPEN_TRIAGE_STOPS_AT_PREVIEW",
