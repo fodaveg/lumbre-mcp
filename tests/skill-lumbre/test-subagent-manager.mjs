@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  backUpUnmanagedTarget,
   loadDefinitions,
   renderAgent,
   renderInstructions,
@@ -218,6 +219,11 @@ try {
     0,
   );
   assert.equal(readFileSync(managedPath, "utf8"), managedExpected);
+  assert.deepEqual(
+    readdirSync(dirname(managedPath)).filter((name) => name.includes(".bak-")),
+    [],
+    "managed-stale replacement must not create a backup",
+  );
 
   const unmanagedPath = targetPath(definitions, "codex", "lumbre-reader", temporaryHome);
   writeFileSync(unmanagedPath, "name = \"personal-reader\"\n");
@@ -252,6 +258,12 @@ try {
     readFileSync(join(dirname(unmanagedPath), backupName), "utf8"),
     "name = \"personal-reader\"\n",
   );
+  const fixedDate = new Date("2026-12-06T10:20:30Z");
+  const firstBackup = backUpUnmanagedTarget(unmanagedPath, fixedDate);
+  const secondBackup = backUpUnmanagedTarget(unmanagedPath, fixedDate);
+  assert.equal(firstBackup, `${unmanagedPath}.bak-20261206T102030`);
+  assert.equal(secondBackup, `${firstBackup}-1`);
+  assert.ok(existsSync(firstBackup) && existsSync(secondBackup));
   assert.equal(readFileSync(unmanagedPath, "utf8"), renderAgent(definitions, "codex", "lumbre-reader"));
   // NTFS no tiene bits de permiso: Node devuelve 0o666 en win32.
   if (process.platform !== "win32") assert.equal(statSync(unmanagedPath).mode & 0o777, 0o600);

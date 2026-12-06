@@ -303,7 +303,7 @@ function freeBackupPath(path, date) {
   return candidate;
 }
 
-function backUpUnmanagedTarget(path, date = new Date()) {
+export function backUpUnmanagedTarget(path, date = new Date()) {
   const backupPath = freeBackupPath(path, date);
   atomicWrite(backupPath, readFileSync(path, "utf8"));
   return backupPath;
@@ -369,11 +369,14 @@ export function runManager(options, io = console) {
       io.log(`KEEP ${label} current: ${target.path}`);
       continue;
     }
+    const needsBackup = target.status === "unmanaged";
     if (options.dryRun) {
-      if (target.status === "unmanaged") io.log(`PLAN BACKUP ${label}: ${target.path}.bak-<AAAAMMDDTHHMMSS>`);
+      if (needsBackup) {
+        io.log(`PLAN BACKUP ${label}: ${target.path}.bak-<AAAAMMDDTHHMMSS>`);
+      }
       io.log(`PLAN ${label} ${target.status}: ${target.path}`);
     } else {
-      if (target.status === "unmanaged") {
+      if (needsBackup) {
         io.log(`BACKUP ${label}: ${backUpUnmanagedTarget(target.path)}`);
       }
       atomicWrite(target.path, target.expected);

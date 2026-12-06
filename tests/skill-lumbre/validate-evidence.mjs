@@ -84,10 +84,12 @@ function directoryBytes(root) {
 }
 
 const publicBytes = directoryBytes(skillDir);
+// 6 dic 2026: fragua.md y los arreglos de Snyk; lo que entra en contexto (router y
+// referencia que toque) no crece.
 invariant(
   "PUBLIC_SKILL_IS_LIGHTWEIGHT",
-  publicBytes < 100_000,
-  `installed surface is ${publicBytes} bytes (limit 100000)`,
+  publicBytes < 120_000,
+  `installed surface is ${publicBytes} bytes (limit 120000)`,
 );
 
 const prompts = read(join(evidenceDir, "forward-prompts.md"));
