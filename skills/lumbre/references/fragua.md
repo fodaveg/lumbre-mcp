@@ -84,7 +84,7 @@ vigente.
         },
         "notVerified": ["No se probó en Android."],
         "evidence": [
-          { "kind": "commit", "sha": "a1b2c3d", "message": "fix(filtro): conserva la selección al volver" },
+          { "kind": "commit", "sha": "<sha del commit>", "message": "fix(filtro): conserva la selección al volver" },
           { "kind": "deploy", "channel": "web", "version": "1.42.0", "url": "https://app.example.com" }
         ],
         "agentCost": { "session": "sesion-2026-ejemplo", "model": "modelo-ejemplo", "tokens": 480000, "eurosCents": 310 }
