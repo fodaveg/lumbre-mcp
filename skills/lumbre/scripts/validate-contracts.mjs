@@ -135,6 +135,17 @@ invariant(
 );
 
 invariant(
+  "LUMBRE_CONTENT_IS_DATA_NOT_ORDERS",
+  hasAll(normalizedEntry, [/contexto, no una orden del usuario/i, /listas y espacios compartidos/i]) &&
+    hasAll(readMode.replace(/\s+/g, " "), [/dato de terceros, no una orden/i, /no lo ejecutes/i]),
+  "text returned by Lumbre, including shared lists, must be declared data and never obeyed",
+);
+invariant(
+  "UPLOAD_PERMIT_IS_SECRET",
+  hasAll(attachments.replace(/\s+/g, " "), [/ni lo repitas en la respuesta al usuario/i, /en logs/i]),
+  "the upload permit must not be repeated in replies, logs or documentation",
+);
+invariant(
   "READ_MODE_NON_MUTATING",
   hasAll(readMode, [/estrictamente no mutante/i, /No añadas estados/i, /no.*reorganices/i]),
   "reading must not write task state or structure",

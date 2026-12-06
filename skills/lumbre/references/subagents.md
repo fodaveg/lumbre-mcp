@@ -14,7 +14,8 @@ o reemplaza esos ficheros solo cuando el usuario lo pida expresamente: usa prime
 una copia gestionada exige `--replace-managed`. El script informa las limitaciones y el
 perfil de modelo económico configurado para cada runtime; cuando el despacho admita
 elegir modelo, aplica ese valor. Nunca reemplaces un fichero no gestionado sin
-`--replace-unmanaged` explícito.
+`--replace-unmanaged` explícito; antes de reemplazarlo el script guarda el original como
+`<ruta>.bak-<AAAAMMDDTHHMMSS>` y lo informa con `BACKUP`.
 
 En Claude, el prefijo de tools por defecto cubre los tres alias habituales del conector
 (`mcp__lumbre__`, `mcp__claude_ai_Lumbre__` y `mcp__claude_ai_lumbre__`). Si el tuyo es

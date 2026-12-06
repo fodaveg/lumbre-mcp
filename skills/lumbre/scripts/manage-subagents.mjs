@@ -288,6 +288,27 @@ function atomicWrite(path, content) {
   }
 }
 
+function compactUtcTimestamp(date) {
+  return date.toISOString().replace(/\.\d+Z$/, "").replace(/[-:]/g, "");
+}
+
+// Primer nombre libre junto al original: <ruta>.bak-<AAAAMMDDTHHMMSS>, con
+// sufijo -N si ya existe, para no pisar nunca una copia anterior.
+function freeBackupPath(path, date) {
+  const base = `${path}.bak-${compactUtcTimestamp(date)}`;
+  let candidate = base;
+  for (let attempt = 1; existsSync(candidate); attempt += 1) {
+    candidate = `${base}-${attempt}`;
+  }
+  return candidate;
+}
+
+function backUpUnmanagedTarget(path, date = new Date()) {
+  const backupPath = freeBackupPath(path, date);
+  atomicWrite(backupPath, readFileSync(path, "utf8"));
+  return backupPath;
+}
+
 function selectedRuntimes(runtime) {
   return runtime === "all" ? RUNTIMES : [runtime];
 }
@@ -349,8 +370,12 @@ export function runManager(options, io = console) {
       continue;
     }
     if (options.dryRun) {
+      if (target.status === "unmanaged") io.log(`PLAN BACKUP ${label}: ${target.path}.bak-<AAAAMMDDTHHMMSS>`);
       io.log(`PLAN ${label} ${target.status}: ${target.path}`);
     } else {
+      if (target.status === "unmanaged") {
+        io.log(`BACKUP ${label}: ${backUpUnmanagedTarget(target.path)}`);
+      }
       atomicWrite(target.path, target.expected);
       io.log(`WRITE ${label} ${target.status}: ${target.path}`);
     }

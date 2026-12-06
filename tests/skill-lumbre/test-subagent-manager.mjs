@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   statSync,
   symlinkSync,
   unlinkSync,
@@ -228,10 +229,28 @@ try {
   assert.match(capture.lines.join("\n"), /REFUSE codex\/lumbre-reader unmanaged/);
   assert.equal(readFileSync(unmanagedPath, "utf8"), "name = \"personal-reader\"\n");
 
+  const backupsOf = () =>
+    readdirSync(dirname(unmanagedPath)).filter((name) => name.includes(".bak-"));
+  capture = captureIo();
+  assert.equal(
+    runManager(options(temporaryHome, { replaceUnmanaged: true, dryRun: true }), capture.io),
+    0,
+  );
+  assert.match(capture.lines.join("\n"), /PLAN BACKUP codex\/lumbre-reader/);
+  assert.equal(readFileSync(unmanagedPath, "utf8"), "name = \"personal-reader\"\n");
+  assert.deepEqual(backupsOf(), []);
+
   capture = captureIo();
   assert.equal(
     runManager(options(temporaryHome, { replaceUnmanaged: true }), capture.io),
     0,
+  );
+  assert.match(capture.lines.join("\n"), /BACKUP codex\/lumbre-reader: .*\.bak-\d{8}T\d{6}/);
+  const [backupName] = backupsOf();
+  assert.match(backupName, /^lumbre-reader\.toml\.bak-\d{8}T\d{6}$/);
+  assert.equal(
+    readFileSync(join(dirname(unmanagedPath), backupName), "utf8"),
+    "name = \"personal-reader\"\n",
   );
   assert.equal(readFileSync(unmanagedPath, "utf8"), renderAgent(definitions, "codex", "lumbre-reader"));
   // NTFS no tiene bits de permiso: Node devuelve 0o666 en win32.
