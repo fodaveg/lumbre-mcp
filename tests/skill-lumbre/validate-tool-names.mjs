@@ -20,8 +20,8 @@
 //   8. una tool anotada `readOnlyHint: true` que no está en `allowedOperations`
 //      de `lumbre-reader`.
 //
-// Exclusión: los ficheros de OTHER_MCP_FILES (hoy `references/fragua.md`, que
-// documenta el MCP de Fragua) quedan fuera de 1 a 6; la cobertura (7) los lee.
+// Exclusión: los ficheros de OTHER_MCP_FILES (hoy ninguno: `references/fragua.md`
+// solo remite a la skill de Fragua) quedan fuera de 1 a 6; la cobertura (7) los lee.
 //
 // Limitación declarada: solo ve identificadores con forma de tool u op
 // (snake_case con guion bajo) y las frases de arriba. Una op de una sola
@@ -39,9 +39,7 @@ const skillDir = join(repoRoot, "skills", "lumbre");
 const NOT_MCP_IDENTIFIERS = new Set([]);
 // Ficheros de la skill que documentan el MCP de otro servidor: se saltan las
 // comprobaciones 1 a 6, pero la de cobertura (7) los sigue leyendo.
-const OTHER_MCP_FILES = new Map([
-  ["references/fragua.md", "documenta el MCP de Fragua: sus tools, ops y errores no viven en src/tools"],
-]);
+const OTHER_MCP_FILES = new Map([]);
 // Tools («tool») u ops («tool.op») que la skill puede no nombrar a propósito, con
 // el motivo al lado. Hoy vacía: todas se nombran.
 const COVERAGE_EXCLUSIONS = new Set([]);

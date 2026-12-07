@@ -234,58 +234,9 @@ invariant(
 );
 
 invariant(
-  "FRAGUA_DELIVERY_FORM_IS_STRICT",
-  hasAll(normalizedFragua, [
-    /exactamente uno de `check` o `internal`/i,
-    /`gateSha`[^`]*uno de los commits de `evidence`/i,
-    /gate_sha_not_linked/,
-    /no inventes/i,
-  ]),
-  "the Fragua delivery form must require one of check/internal, a gateSha linked to evidence and no invented evidence",
-);
-invariant(
-  "FRAGUA_DELIVER_ONLY_DONE_AND_VERIFIED",
-  hasAll(normalizedFragua, [/hecho y verificado/i, /a medias/i]),
-  "a Fragua delivery must wait for finished and verified work",
-);
-invariant(
-  "FRAGUA_DECIDING_IS_HUMAN_AND_AGENT_NEVER_ACCEPTS",
-  hasAll(normalizedFragua, [
-    /decide una persona/i,
-    /`human_only`/,
-    /nunca digas/i,
-    /checkbox/i,
-  ]),
-  "the agent must never accept or complete the principal on behalf of the PM",
-);
-invariant(
-  "FRAGUA_RETURN_REASON_READ_BEFORE_REOPENING",
-  hasAll(normalizedFragua, [
-    /antes de reabrir/i,
-    /releasedAt/,
-    /`reason`/,
-    /ficha nueva/i,
-  ]),
-  "the reason of a return must be read before reopening, and the fix delivered as a new form",
-);
-invariant(
-  "FRAGUA_TRUSTS_OBJECTIVE_STATUS_NOT_ONLY_THE_MARK",
-  hasAll(normalizedFragua, [
-    /objective\.status/,
-    /returned/,
-    /no solo de la marca/i,
-  ]) && !/lumbreOrderSkipped/.test(fragua),
-  "a return can reach Fragua without writing @not-done, so resuming must check objective.status",
-);
-invariant(
-  "FRAGUA_ASKS_INSTEAD_OF_ASSUMING",
-  hasAll(normalizedFragua, [/ask_question/, /suposición/i]),
-  "doubts about scope or PM decisions must be asked, not assumed",
-);
-invariant(
-  "FRAGUA_IS_OPT_IN",
-  hasAll(normalizedFragua, [/not_found/, /no se entrega en Fragua/i]),
-  "Fragua delivery applies only when the objective is found; not_found must fall back to the normal Lumbre flow",
+  "FRAGUA_POINTS_TO_ITS_OWN_SKILL",
+  hasAll(normalizedFragua, [/skill `fragua`/, /npx skills add fodaveg\/fragua-mcp/]),
+  "fragua.md must only send the work to the fragua skill and say how to install it",
 );
 invariant(
   "ROUTER_AND_DEVELOPMENT_LINK_FRAGUA",
