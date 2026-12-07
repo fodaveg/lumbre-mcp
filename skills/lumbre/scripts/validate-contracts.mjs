@@ -235,8 +235,13 @@ invariant(
 
 invariant(
   "FRAGUA_POINTS_TO_ITS_OWN_SKILL",
-  hasAll(normalizedFragua, [/skill `fragua`/, /npx skills add fodaveg\/fragua-mcp/]),
-  "fragua.md must only send the work to the fragua skill and say how to install it",
+  hasAll(normalizedFragua, [
+    /skill `fragua`/,
+    /npx skills add fodaveg\/fragua-mcp/,
+    /no expone las tools `fragua_\*`[^.]*development\.md/,
+    /`@done`[^.]*no completa nada en Fragua/,
+  ]),
+  "fragua.md must send the work to the fragua skill, fall back to development.md without its tools and say @done completes nothing in Fragua",
 );
 invariant(
   "ROUTER_AND_DEVELOPMENT_LINK_FRAGUA",
