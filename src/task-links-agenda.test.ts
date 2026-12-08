@@ -6,7 +6,7 @@ import {
 	getUpcoming,
 	linkTaskNote,
 	LumbreApiError,
-	parseTaskNoteTarget,
+	parseTaskLinkTarget,
 	unlinkTaskNote,
 	type LumbreConfig
 } from './lumbre-client.js';
@@ -23,6 +23,7 @@ import type { BlockAgenda, UpcomingResponse } from './lumbre-client.js';
 
 const config: LumbreConfig = { baseUrl: 'https://lumbre.test', token: 'tok-123' };
 const HEBRA_URL = `https://app.hebra.pro/note/${NOTE_ID}`;
+const FRAGUA_URL = 'https://app.fragua.pro/i/LAC-324';
 const OBSIDIAN_URL = 'obsidian://open?vault=fodaveg&file=notas%2Fdiseno.md';
 
 function json(body: unknown, status = 200): Response {
@@ -33,17 +34,17 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-describe('parseTaskNoteTarget', () => {
+describe('parseTaskLinkTarget', () => {
 	it('https exacta: targetKey note:<uuid> y noteId en minúsculas', () => {
-		expect(parseTaskNoteTarget(HEBRA_URL)).toEqual({ kind: 'hebra', noteId: NOTE_ID, targetKey: `note:${NOTE_ID}` });
+		expect(parseTaskLinkTarget(HEBRA_URL)).toEqual({ kind: 'hebra', noteId: NOTE_ID, targetKey: `note:${NOTE_ID}` });
 		const upper = HEBRA_URL.toUpperCase().replace('HTTPS://APP.HEBRA.PRO/NOTE', 'https://app.hebra.pro/note');
-		expect(parseTaskNoteTarget(upper)).toEqual({ kind: 'hebra', noteId: NOTE_ID, targetKey: `note:${NOTE_ID}` });
+		expect(parseTaskLinkTarget(upper)).toEqual({ kind: 'hebra', noteId: NOTE_ID, targetKey: `note:${NOTE_ID}` });
 	});
 
 	it('hebra:// sin target usa note:<uuid>; con ancla la conserva', () => {
-		expect(parseTaskNoteTarget(`hebra://note/${NOTE_ID}`)?.targetKey).toBe(`note:${NOTE_ID}`);
+		expect(parseTaskLinkTarget(`hebra://note/${NOTE_ID}`)?.targetKey).toBe(`note:${NOTE_ID}`);
 		const anchored = `hebra://note/${NOTE_ID}?target=note:${NOTE_ID}:heading:Plan`;
-		expect(parseTaskNoteTarget(anchored)).toEqual({
+		expect(parseTaskLinkTarget(anchored)).toEqual({
 			kind: 'hebra',
 			noteId: NOTE_ID,
 			targetKey: `note:${NOTE_ID}:heading:Plan`
@@ -52,7 +53,7 @@ describe('parseTaskNoteTarget', () => {
 
 	it('el UUID en mayúsculas se canoniza en el prefijo y se conserva el ancla', () => {
 		const upper = NOTE_ID.toUpperCase();
-		expect(parseTaskNoteTarget(`hebra://note/${upper}?target=note:${upper}:block:AbC`)).toEqual({
+		expect(parseTaskLinkTarget(`hebra://note/${upper}?target=note:${upper}:block:AbC`)).toEqual({
 			kind: 'hebra',
 			noteId: NOTE_ID,
 			targetKey: `note:${NOTE_ID}:block:AbC`
@@ -60,7 +61,7 @@ describe('parseTaskNoteTarget', () => {
 	});
 
 	it('Obsidian: targetKey es la URL y no hay noteId', () => {
-		expect(parseTaskNoteTarget(OBSIDIAN_URL)).toEqual({ kind: 'obsidian', targetKey: OBSIDIAN_URL });
+		expect(parseTaskLinkTarget(OBSIDIAN_URL)).toEqual({ kind: 'obsidian', targetKey: OBSIDIAN_URL });
 	});
 
 	it.each([
@@ -70,14 +71,14 @@ describe('parseTaskNoteTarget', () => {
 		['LS', String.fromCharCode(0x2028)],
 		['PS', String.fromCharCode(0x2029)]
 	])('rechaza un salto de línea (%s) en Obsidian y en Hebra', (_name, br) => {
-		expect(parseTaskNoteTarget(`obsidian://open?vault=a${br}b`)).toBeNull();
-		expect(parseTaskNoteTarget(`hebra://note/${NOTE_ID}${br}`)).toBeNull();
+		expect(parseTaskLinkTarget(`obsidian://open?vault=a${br}b`)).toBeNull();
+		expect(parseTaskLinkTarget(`hebra://note/${NOTE_ID}${br}`)).toBeNull();
 	});
 
 	it('esquema y host en mayúsculas se rechazan; el UUID admite cualquier caja', () => {
-		expect(parseTaskNoteTarget(`HTTPS://APP.HEBRA.PRO/NOTE/${NOTE_ID}`)).toBeNull();
-		expect(parseTaskNoteTarget(`https://app.hebra.pro/NOTE/${NOTE_ID}`)).toBeNull();
-		expect(parseTaskNoteTarget(`https://app.hebra.pro/note/${NOTE_ID.toUpperCase()}`)).toMatchObject({ noteId: NOTE_ID });
+		expect(parseTaskLinkTarget(`HTTPS://APP.HEBRA.PRO/NOTE/${NOTE_ID}`)).toBeNull();
+		expect(parseTaskLinkTarget(`https://app.hebra.pro/NOTE/${NOTE_ID}`)).toBeNull();
+		expect(parseTaskLinkTarget(`https://app.hebra.pro/note/${NOTE_ID.toUpperCase()}`)).toMatchObject({ noteId: NOTE_ID });
 	});
 
 	it.each([
@@ -90,11 +91,50 @@ describe('parseTaskNoteTarget', () => {
 		['otro host', 'https://example.com/nota'],
 		['uuid inválido', 'hebra://note/no-uuid']
 	])('rechaza %s', (_name, url) => {
-		expect(parseTaskNoteTarget(url)).toBeNull();
+		expect(parseTaskLinkTarget(url)).toBeNull();
+	});
+});
+
+describe('parseTaskLinkTarget: Fragua', () => {
+	it('https://app.fragua.pro/i/<clave> da kind fragua y la clave como targetKey', () => {
+		expect(parseTaskLinkTarget(FRAGUA_URL)).toEqual({ kind: 'fragua', targetKey: 'LAC-324' });
+	});
+
+	it.each([
+		['query', `${FRAGUA_URL}?x=1`],
+		['fragmento', `${FRAGUA_URL}#c`],
+		['barra final', `${FRAGUA_URL}/`],
+		['clave en minúsculas', 'https://app.fragua.pro/i/lac-324'],
+		['otro dominio', 'https://app.fragua.example/i/LAC-324'],
+		['subdominio', 'https://x.app.fragua.pro/i/LAC-324'],
+		['http', 'http://app.fragua.pro/i/LAC-324'],
+		['número con cero inicial', 'https://app.fragua.pro/i/LAC-0324'],
+		['clave de una letra', 'https://app.fragua.pro/i/L-324'],
+		['salto de línea final', `${FRAGUA_URL}\n`]
+	])('rechaza %s', (_name, url) => {
+		expect(parseTaskLinkTarget(url)).toBeNull();
 	});
 });
 
 describe('linkTaskNote / unlinkTaskNote', () => {
+	it('Fragua: manda kind y targetKey sin noteId y acepta la respuesta', async () => {
+		const link = taskLinkRow({ kind: 'fragua', noteId: null, targetKey: 'LAC-324', url: FRAGUA_URL, label: 'Tarea' });
+		const fetchSpy = vi.fn().mockResolvedValue(json({ ok: true, type: 'link', taskId: TASK_ID, archived: false, link }));
+		vi.stubGlobal('fetch', fetchSpy);
+		const result = await linkTaskNote(config, { taskId: TASK_ID, url: FRAGUA_URL, label: 'Tarea' });
+		expect(result.link.kind).toBe('fragua');
+		const body = JSON.parse(String((fetchSpy.mock.calls[0] as [string, RequestInit])[1].body));
+		expect(body.target).toEqual({ kind: 'fragua', targetKey: 'LAC-324', url: FRAGUA_URL, label: 'Tarea' });
+	});
+
+	it('Fragua con query se rechaza antes de llamar a Lumbre y el error nombra la forma', async () => {
+		const fetchSpy = vi.fn();
+		vi.stubGlobal('fetch', fetchSpy);
+		const err = await linkTaskNote(config, { taskId: TASK_ID, url: `${FRAGUA_URL}?x=1`, label: 'x' }).catch((e) => e);
+		expect(String(err.message)).toContain('https://app.fragua.pro/i/<clave>');
+		expect(fetchSpy).not.toHaveBeenCalled();
+	});
+
 	it('manda noteId y targetKey de Hebra, recorta valores y devuelve el vínculo', async () => {
 		const link = taskLinkRow();
 		const fetchSpy = vi.fn().mockResolvedValue(json({ ok: true, type: 'link', taskId: TASK_ID, archived: false, link }));
@@ -227,6 +267,13 @@ describe('formatTaskLinks / formatTaskLinksOfNote', () => {
 		const out = formatTaskLinks(TASK_ID, [taskLinkRow() as never]);
 		expect(out).toContain(`1 vínculo de la tarea ${TASK_ID}`);
 		expect(out).toContain(`Diseño — ${HEBRA_URL}`);
+	});
+
+	it('por tarea: un vínculo fragua se pinta con su kind y su clave', () => {
+		const row = taskLinkRow({ kind: 'fragua', noteId: null, targetKey: 'LAC-324', url: FRAGUA_URL });
+		const out = formatTaskLinks(TASK_ID, [row as never]);
+		expect(out).toContain(`Diseño — ${FRAGUA_URL}`);
+		expect(out).toContain('kind: fragua · targetKey: LAC-324');
 	});
 
 	it('por tarea vacía: sin vínculos', () => {

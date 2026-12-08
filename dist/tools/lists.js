@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { getListById, getListLinksResult, getListSections, getTaskLinks, getTaskLinksOfNote, isHebraNoteId, LumbreApiError, linkListNote, linkTaskNote, getListCatalog, listNotFoundError, parseListNoteUrl, parseTaskNoteTarget, unlinkListNote, unlinkTaskNote } from '../lumbre-client.js';
+import { getListById, getListLinksResult, getListSections, getTaskLinks, getTaskLinksOfNote, isHebraNoteId, LumbreApiError, linkListNote, linkTaskNote, getListCatalog, listNotFoundError, parseListNoteUrl, parseTaskLinkTarget, TASK_LINK_URL_HELP, unlinkListNote, unlinkTaskNote } from '../lumbre-client.js';
 import { formatListDetail, formatListLinks, formatListSummaries, formatTaskLinks, formatTaskLinksOfNote } from '../format.js';
 import { errorResult, spaceIdSchema, textResult } from './shared.js';
 const listNoteTargetInputSchema = {
@@ -17,9 +17,8 @@ const taskNoteTargetInputSchema = {
     url: z
         .string()
         .trim()
-        .refine((url) => parseTaskNoteTarget(url) !== null, 'URL de nota inválida para una tarea: usa obsidian://…, https://app.hebra.pro/note/<uuid> exacta ' +
-        '(sin query ni fragmento) o hebra://note/<uuid>[?target=note:<uuid>[:heading:…|:block:…]]')
-        .describe('URL obsidian://, https://app.hebra.pro/note/<uuid> o hebra://note/<uuid>'),
+        .refine((url) => parseTaskLinkTarget(url) !== null, TASK_LINK_URL_HELP)
+        .describe('URL de Obsidian, Hebra o Fragua (app.fragua.pro/i/<clave>)'),
     label: z.string().trim().min(1).max(300).describe('Nombre visible (1..300)')
 };
 /**
@@ -143,8 +142,8 @@ export function registerListTools(server, ctx) {
     });
     const linkTaskNoteTool = server.registerTool('link_task_note', {
         annotations: { destructiveHint: false, idempotentHint: true },
-        description: 'Vincula una nota de Obsidian o Hebra con una tarea, síncrono e idempotente. ' +
-            'Tareas de espacio solo con OAuth (con token personal, 404); el vínculo es tuyo, los demás no lo ven.',
+        description: 'Vincula una nota (Obsidian, Hebra) o una tarea de Fragua con una tarea; idempotente. ' +
+            'Tareas de espacio solo con OAuth (token personal: 404); el vínculo es privado.',
         inputSchema: taskNoteTargetInputSchema
     }, async (input) => {
         try {

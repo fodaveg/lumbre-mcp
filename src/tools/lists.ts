@@ -13,7 +13,8 @@ import {
 	getListCatalog,
 	listNotFoundError,
 	parseListNoteUrl,
-	parseTaskNoteTarget,
+	parseTaskLinkTarget,
+	TASK_LINK_URL_HELP,
 	unlinkListNote,
 	unlinkTaskNote,
 	type LumbreListSection
@@ -49,11 +50,10 @@ const taskNoteTargetInputSchema = {
 		.string()
 		.trim()
 		.refine(
-			(url) => parseTaskNoteTarget(url) !== null,
-			'URL de nota inválida para una tarea: usa obsidian://…, https://app.hebra.pro/note/<uuid> exacta ' +
-				'(sin query ni fragmento) o hebra://note/<uuid>[?target=note:<uuid>[:heading:…|:block:…]]'
+			(url) => parseTaskLinkTarget(url) !== null,
+			TASK_LINK_URL_HELP
 		)
-		.describe('URL obsidian://, https://app.hebra.pro/note/<uuid> o hebra://note/<uuid>'),
+		.describe('URL de Obsidian, Hebra o Fragua (app.fragua.pro/i/<clave>)'),
 	label: z.string().trim().min(1).max(300).describe('Nombre visible (1..300)')
 };
 
@@ -207,8 +207,8 @@ export function registerListTools(server: McpServer, ctx: ToolCtx) {
 		{
 			annotations: { destructiveHint: false, idempotentHint: true },
 			description:
-				'Vincula una nota de Obsidian o Hebra con una tarea, síncrono e idempotente. ' +
-				'Tareas de espacio solo con OAuth (con token personal, 404); el vínculo es tuyo, los demás no lo ven.',
+				'Vincula una nota (Obsidian, Hebra) o una tarea de Fragua con una tarea; idempotente. ' +
+				'Tareas de espacio solo con OAuth (token personal: 404); el vínculo es privado.',
 			inputSchema: taskNoteTargetInputSchema
 		},
 		async (input) => {

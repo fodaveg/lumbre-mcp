@@ -214,6 +214,10 @@ describe('tools/list — superficie completa', () => {
 		}
 	});
 
+	it('`link_task_note` dice que también acepta una tarea de Fragua', () => {
+		expect(tools.find((t) => t.name === 'link_task_note')!.description).toContain('tarea de Fragua');
+	});
+
 	it('el aviso de borrado es la MISMA frase en organize, mutate_brl y delete_attachment', () => {
 		for (const name of ['organize', 'mutate_brl', 'delete_attachment']) {
 			expect(tools.find((t) => t.name === name)!.description).toContain(

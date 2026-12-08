@@ -371,7 +371,9 @@ retención en «Qué guarda el relé»).
   espacio personal y una de espacio da 404 (`findLinkableTask`).
   `url` admite `obsidian://…`, `https://app.hebra.pro/note/<uuid>` exacta (sin query ni
   fragmento) y `hebra://note/<uuid>` con o sin `?target=note:<uuid>[:heading:…|:block:…]`
-  (el ancla se conserva; `targetKey` máx. 300 caracteres). El cliente rechaza antes de la
+  (el ancla se conserva; `targetKey` máx. 300 caracteres). También admite una tarea de
+  Fragua con `https://app.fragua.pro/i/<clave>` exacta (clave en mayúsculas, sin query,
+  fragmento ni barra final): manda `kind: 'fragua'` y `targetKey` = la clave. El cliente rechaza antes de la
   red las formas que solo admitiría el token personal, para que el comportamiento no dependa
   de la credencial, y envía siempre `noteId` y `targetKey` en Hebra. A diferencia de
   `/api/list-links`, `targetKey` es `note:<uuid>` (o el `target`), no el uuid pelado.

@@ -720,6 +720,7 @@ const MAX_TASK_TARGET_KEY_LENGTH = 300;
  *    = el `target` (o `note:<uuid>`), con el prefijo `note:<uuid>` en minúsculas,
  *    como lo canoniza el servidor; el ancla se conserva tal cual.
  *  · `obsidian://…` → `targetKey` = la URL, sin `noteId`.
+ *  · `https://app.fragua.pro/i/<clave>` → `kind: 'fragua'`, `targetKey` = la clave.
  *
  * Se envían SIEMPRE `noteId` y `targetKey` en Hebra: con la credencial de token
  * personal (la de este proceso stdio) el servidor los exige y no los deriva; con la
@@ -728,7 +729,7 @@ const MAX_TASK_TARGET_KEY_LENGTH = 300;
  * `?target=`, o `hebra://` con otros parámetros) se rechazan aquí también, para que
  * el comportamiento no dependa de la credencial.
  */
-export function parseTaskNoteTarget(raw) {
+function parseNoteTaskLinkTarget(raw) {
     // `parseListNoteUrl` ya rechaza saltos de línea, NUL y las formas https/hebra que el servidor no admite.
     const base = parseListNoteUrl(raw);
     if (!base)
@@ -748,24 +749,45 @@ export function parseTaskNoteTarget(raw) {
         return null;
     return { kind: 'hebra', noteId, targetKey: target.replace(/^note:[^:]+/i, (prefix) => prefix.toLowerCase()) };
 }
+/** Clave de tarea de Fragua, la misma regla que `fraguaIssueKey` de la app de Lumbre. */
+const FRAGUA_ISSUE_URL = /^https:\/\/app\.fragua\.pro\/i\/([A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,8})$/;
+/** `https://app.fragua.pro/i/<clave>` EXACTA (sin query, fragmento, barra final ni minúsculas). */
+function parseFraguaTaskLinkTarget(raw) {
+    const key = FRAGUA_ISSUE_URL.exec(raw)?.[1];
+    return key ? { kind: 'fragua', targetKey: key } : null;
+}
+/** Reconocedores de destino, por orden; añadir un destino nuevo es añadir uno aquí. */
+const TASK_LINK_RECOGNIZERS = [
+    parseNoteTaskLinkTarget,
+    parseFraguaTaskLinkTarget
+];
+/** Formas de URL que admite el vínculo de tarea; lo comparten el esquema de la tool y el error del cliente. */
+export const TASK_LINK_URL_HELP = 'URL inválida para una tarea: usa obsidian://…, https://app.hebra.pro/note/<uuid> exacta ' +
+    '(sin query ni fragmento), hebra://note/<uuid>[?target=note:<uuid>[:heading:…|:block:…]] ' +
+    'o https://app.fragua.pro/i/<clave> exacta (clave en mayúsculas, p. ej. LAC-324).';
+export function parseTaskLinkTarget(raw) {
+    for (const recognize of TASK_LINK_RECOGNIZERS) {
+        const target = recognize(raw);
+        if (target)
+            return target;
+    }
+    return null;
+}
 /** ¿Es un uuid de nota de Hebra (versión 1 a 8, variante RFC)? */
 export function isHebraNoteId(raw) {
     return HEBRA_NOTE_UUID.test(raw);
 }
 function taskNoteBody(type, input, url, label) {
-    const target = parseTaskNoteTarget(url);
+    const target = parseTaskLinkTarget(url);
     if (!target) {
-        throw new LumbreApiError('URL de nota inválida para una tarea: usa obsidian://…, https://app.hebra.pro/note/<uuid> exacta ' +
-            '(sin query ni fragmento) o hebra://note/<uuid>[?target=note:<uuid>[:heading:…|:block:…]].');
+        throw new LumbreApiError(TASK_LINK_URL_HELP);
     }
     return {
         target,
         body: JSON.stringify({
             type,
             taskId: input.taskId,
-            target: target.kind === 'hebra'
-                ? { kind: 'hebra', noteId: target.noteId, targetKey: target.targetKey, url, label }
-                : { kind: 'obsidian', targetKey: target.targetKey, url, label }
+            target: { ...target, url, label }
         })
     };
 }
@@ -777,7 +799,7 @@ function isTaskLink(value, taskId, url, label, target) {
         link.taskId === taskId &&
         link.kind === target.kind &&
         link.targetKey === target.targetKey &&
-        (target.kind === 'obsidian' ||
+        (!('noteId' in target) ||
             (typeof link.noteId === 'string' && link.noteId.toLowerCase() === target.noteId)) &&
         link.url === url &&
         link.label === label &&
