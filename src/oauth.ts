@@ -161,6 +161,28 @@ const READINESS_CACHE_MS = 5_000;
 const ORPHAN_TEMP_PATTERN = /^(?:oauth-store\.json|oauth\.key)\.\d+\.[0-9a-f]{12}\.tmp$/;
 
 /**
+ * Temporales de ESTE proceso que una escritura tiene en curso. Dos
+ * `OAuthService` sobre el mismo directorio comparten pid, así que el barrido de
+ * huérfanos de uno no puede distinguir por el nombre el temporal vivo del otro:
+ * lo borraba antes de su `link`/`rename` (ENOENT). Un temporal registrado aquí
+ * no es huérfano; uno con nuestro pid que no está aquí sí (pid reutilizado).
+ */
+const inFlightTemps = new Set<string>();
+
+/** Ruta de un temporal nuevo junto a `target`, registrada como en curso. */
+function reserveTempPath(target: string): string {
+	const temp = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+	inFlightTemps.add(temp);
+	return temp;
+}
+
+/** Borra el temporal (si sigue) y lo da por terminado. */
+async function discardTemp(temp: string): Promise<void> {
+	await unlink(temp).catch(() => undefined);
+	inFlightTemps.delete(temp);
+}
+
+/**
  * Tope de la outbox de revocación y caducidad de cada elemento.
  *
  * Un elemento = una credencial upstream que este relé todavía no ha
@@ -4215,7 +4237,7 @@ export class OAuthService {
 			}
 			let removed = 0;
 			for (const name of names) {
-				if (!ORPHAN_TEMP_PATTERN.test(name)) continue;
+				if (!ORPHAN_TEMP_PATTERN.test(name) || inFlightTemps.has(join(this.stateDir, name))) continue;
 				try {
 					await unlink(join(this.stateDir, name));
 					removed += 1;
@@ -4565,7 +4587,7 @@ export class OAuthService {
 		// distinta. El temporal casa con `ORPHAN_TEMP_PATTERN`, así que si el
 		// corte llega antes de publicarlo lo borra el siguiente arranque.
 		const key = randomBytes(32);
-		const temp = `${keyPath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+		const temp = reserveTempPath(keyPath);
 		let created = false;
 		try {
 			const handle = await open(temp, 'wx', 0o600);
@@ -4592,7 +4614,7 @@ export class OAuthService {
 				}
 			}
 		} finally {
-			await unlink(temp).catch(() => undefined);
+			await discardTemp(temp);
 		}
 		if (created) {
 			await syncDirectory(this.stateDir);
@@ -4838,7 +4860,7 @@ export class OAuthService {
 				// proveedor reutilice por error un credentialId o haya una colisión.
 				normalizeStore(store);
 				await mkdir(dirname(this.storePath()), { recursive: true, mode: 0o700 });
-				const temp = `${this.storePath()}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+				const temp = reserveTempPath(this.storePath());
 				let handle: Awaited<ReturnType<typeof open>> | undefined;
 				try {
 					handle = await open(temp, 'wx', 0o600);
@@ -4860,7 +4882,7 @@ export class OAuthService {
 					await this.persistenceStep?.('state-directory-synced');
 				} finally {
 					await handle?.close().catch(() => undefined);
-					await unlink(temp).catch(() => undefined);
+					await discardTemp(temp);
 				}
 			} catch (error) {
 				// Ante CUALQUIER fallo se vacía: no sabemos si el fichero quedó

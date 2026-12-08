@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readFile, readdir, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { request as httpRequest, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -1020,6 +1020,27 @@ describe('OAuth 2.1 para claude.ai', () => {
 		// Lo que cifra uno lo descifra el otro: misma clave en memoria.
 		await issueTokens(await listen(first));
 		await expect(second.ensureReady()).resolves.toBeUndefined();
+	});
+
+	it('el barrido de huérfanos de un servicio no borra el temporal de la clave que otro tiene en curso (H9)', async () => {
+		const stateDir = await newStateDir();
+		let enterLink!: () => void;
+		const linkEntered = new Promise<void>((resolve) => (enterLink = resolve));
+		let releaseLink!: () => void;
+		const linkGate = new Promise<void>((resolve) => (releaseLink = resolve));
+		const slowLink = async (existing: string, target: string): Promise<void> => {
+			enterLink();
+			await linkGate;
+			await link(existing, target);
+		};
+		const slow = new OAuthService({ backchannelRetryDelaysMs: [], stateDir, fetch: oauthFetch(), linkFile: slowLink });
+		const fast = new OAuthService({ backchannelRetryDelaysMs: [], stateDir, fetch: oauthFetch() });
+		const slowReady = slow.ensureReady();
+		await linkEntered;
+		await fast.ensureReady();
+		releaseLink();
+		await expect(slowReady).resolves.toBeUndefined();
+		expect((await readdir(stateDir)).filter((name) => name.endsWith('.tmp'))).toEqual([]);
 	});
 
 	it.each(['ENOTSUP', 'EPERM'])('sin enlaces duros (%s) la clave se crea con wx, completa y sin temporal (H9)', async (code) => {
