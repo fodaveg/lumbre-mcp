@@ -4102,7 +4102,9 @@ export class OAuthService {
 		await pending;
 		const store = await this.readExistingStore();
 		const key = await this.key();
-		if (pending !== this.writeQueue) throw new Error('Cambió el almacén OAuth durante la comprobación.');
+		if (pending !== this.writeQueue) {
+			throw new OAuthError('temporarily_unavailable', 'Cambió el almacén OAuth durante la comprobación.', 503);
+		}
 		const grant = store.grants.find(matches);
 		const now = this.now();
 		if (!grant || grant.familyExpiresAt <= now || grant.refreshExpiresAt <= now) return false;

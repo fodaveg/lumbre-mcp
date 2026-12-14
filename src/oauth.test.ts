@@ -3944,6 +3944,19 @@ describe('Correo por OAuth', () => {
 		expect(await response.json()).toEqual({});
 	});
 
+	it('una revocación durante la lectura de la familia invalida esa comprobación con un error temporal', async () => {
+		const storeRead = vi.fn<() => Promise<void>>();
+		const oauth = new OAuthService({ stateDir: await newStateDir(), fetch: oauthFetch(), storeRead });
+		const url = await listen(oauth);
+		const { access } = await issueTokens(url);
+		// El contenido del disco ya se leyó, pero todavía no se ha usado para autorizar.
+		storeRead.mockImplementationOnce(async () => {
+			expect((await revokeFromClient(url, access)).status).toBe(200);
+		});
+		await expect(oauth.mailAccessActive(access)).rejects.toMatchObject({ code: 'temporarily_unavailable', status: 503 });
+		expect(await introspect(url, CREDENTIAL_ID)).toEqual({ active: false });
+	});
+
 	it('un ENOENT durante la lectura de la familia es indisponibilidad, no una revocación', async () => {
 		let missing = false;
 		const oauth = new OAuthService({
