@@ -13,7 +13,9 @@ const read = z.strictObject({
 }).refine(({ op, accountId, query, messageId }) => (op === 'accounts') === (accountId === undefined) &&
     (op === 'thread') === (messageId !== undefined) &&
     (op === 'search' || op === 'latest') === (query !== undefined), 'accounts va solo. Las demás operaciones requieren accountId, search/latest también query y thread también messageId.');
-const future = z.iso.datetime({ offset: true });
+// La app exige futuro al crear y confirmar. Un reintento idéntico puede
+// recuperar la propuesta vigente aunque la hora de aviso ya haya pasado.
+const wakeTime = z.iso.datetime({ offset: true });
 const proposal = z.strictObject({
     operationId: z.uuid(),
     accountId: z.uuid(),
@@ -24,7 +26,7 @@ const proposal = z.strictObject({
 }).refine(({ action, messageIds, until, text }) => new Set(messageIds.map((id) => id.toLowerCase())).size === messageIds.length &&
     (!['draft', 'task', 'event'].includes(action) || messageIds.length === 1) &&
     (action === 'draft' ? !!text?.trim() : text === undefined) &&
-    (action === 'snooze' ? until !== undefined && future.safeParse(until).success && Date.parse(until) > Date.now() : until === undefined), 'Selecciona mensajes distintos. draft/task/event requieren uno. Solo draft requiere text y solo snooze requiere until futuro con zona.');
+    (action === 'snooze' ? wakeTime.safeParse(until).success : until === undefined), 'Selecciona mensajes distintos. draft/task/event requieren uno. Solo draft requiere text y solo snooze requiere until ISO con zona.');
 /** El identificador de revisión solo viaja en el fragmento. Los contenidos
  * ajenos a Lumbre se entregan aparte, como JSON de datos sin interpretar. */
 export function registerMailTools(server, config, accessActive) {

@@ -85,11 +85,28 @@ describe('herramientas de Correo', () => {
 		for (const args of [
 			{ action: 'send' }, { action: 'delete' }, { action: 'archive', until: date },
 			{ action: 'draft', text: ' ' }, { action: 'draft', text: 'x'.repeat(8001) },
-			{ action: 'draft', text: 'texto', to: 'otro@example.org' }, { action: 'snooze', until: '2000-01-01T10:00:00Z' },
+			{ action: 'draft', text: 'texto', to: 'otro@example.org' }, { action: 'snooze', until: '2000-01-01T10:00:00' },
 			{ action: 'spam', messageIds: [messageId, messageId] }, { action: 'task', messageIds: [messageId, randomUUID()] },
 			{ action: 'star', messageIds: Array.from({ length: 21 }, () => randomUUID()) }
 		]) expect((await call('mail_propose', { ...proposal, ...args })).isError).toBe(true);
 		expect(upstream).not.toHaveBeenCalled();
+	});
+
+	it('permite recuperar la misma propuesta vigente si entretanto ha pasado until', async () => {
+		const args = { ...proposal, action: 'snooze', until: '2026-12-14T08:03:00Z' };
+		const pending = { proposalId: randomUUID(), expiresAt: '2026-12-14T08:15:00Z' };
+		upstream.mockImplementation(async () => Response.json(pending));
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(date));
+		try {
+			const first = await call('mail_propose', args);
+			expect(first.isError).not.toBe(true);
+			clock.mockReturnValue(Date.parse('2026-12-14T08:04:00Z'));
+			expect(await call('mail_propose', args)).toEqual(first);
+			expect(upstream).toHaveBeenCalledTimes(2);
+			expect(upstream.mock.calls[1][1]?.body).toBe(upstream.mock.calls[0][1]?.body);
+		} finally {
+			clock.mockRestore();
+		}
 	});
 
 	it('cuenta los caracteres de mensajes, borradores y consultas como la app', async () => {

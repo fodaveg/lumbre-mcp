@@ -3944,6 +3944,45 @@ describe('Correo por OAuth', () => {
 		expect(await response.json()).toEqual({});
 	});
 
+	it('un ENOENT durante la lectura de la familia es indisponibilidad, no una revocación', async () => {
+		let missing = false;
+		const oauth = new OAuthService({
+			stateDir: await newStateDir(), fetch: oauthFetch(),
+			storeRead: () => {
+				if (missing) throw Object.assign(new Error('almacén ausente'), { code: 'ENOENT' });
+			}
+		});
+		const url = await listen(oauth);
+		const { access } = await issueTokens(url);
+		missing = true;
+		const response = await fetch(url + path, { method: 'POST', headers, body: JSON.stringify({ credentialId: CREDENTIAL_ID }) });
+		expect(response.status).toBe(503);
+		expect(await response.json()).toEqual({});
+		await expect(oauth.mailAccessActive(access)).rejects.toMatchObject({ code: 'ENOENT' });
+		missing = false;
+		expect(await introspect(url, CREDENTIAL_ID)).toEqual({ active: true });
+	});
+
+	it('un 401 de Correo deja consultar tareas con el mismo bearer', async () => {
+		const url = await listen(new OAuthService({ stateDir: await newStateDir(), fetch: oauthFetch() }), 'https://app.lumbre.pro');
+		const { access } = await issueTokens(url);
+		const localFetch = globalThis.fetch;
+		const requests: string[] = [];
+		vi.stubGlobal('fetch', (async (input, init) => {
+			if (String(input).startsWith(url + '/')) return localFetch(input, init);
+			const path = new URL(String(input)).pathname;
+			requests.push(path);
+			if (path === '/api/mail/mcp') return Response.json({ code: 'unauthenticated' }, { status: 401 });
+			if (path === '/api/tasks') return Response.json([]);
+			throw new Error('Ruta inesperada');
+		}) satisfies typeof fetch);
+		const denied = await rpc(url, access, 'tools/call', { name: 'mail_read', arguments: { op: 'accounts' } });
+		expect(denied.isError).toBe(true);
+		const tasks = await rpc(url, access, 'tools/call', { name: 'list_tasks', arguments: { scope: 'all' } });
+		expect(tasks.isError).not.toBe(true);
+		expect(requests).toEqual(['/api/mail/mcp', '/api/tasks']);
+	});
+
 	it('reserva las tools a OAuth y descarta datos en vuelo cuando se revoca antes de devolverlos', async () => {
 		const stateDir = await newStateDir();
 		const service = new OAuthService({

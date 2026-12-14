@@ -4100,8 +4100,7 @@ export class OAuthService {
 		if (!this.mailEnabled) return false;
 		const pending = this.writeQueue;
 		await pending;
-		if (!(await pathExists(this.storePath()))) throw new Error('Almacén OAuth no disponible.');
-		const store = await this.readStore();
+		const store = await this.readExistingStore();
 		const key = await this.key();
 		if (pending !== this.writeQueue) throw new Error('Cambió el almacén OAuth durante la comprobación.');
 		const grant = store.grants.find(matches);
@@ -4762,11 +4761,17 @@ export class OAuthService {
 		return store;
 	}
 
+	/** En la introspección, incluso ENOENT indica fallo de lectura. Solo el
+	 * arranque normal puede tratar un almacén ausente como uno vacío. */
+	private async readExistingStore(): Promise<OAuthStore> {
+		const store = normalizeStore(JSON.parse(await readFile(this.storePath(), 'utf8')));
+		await this.storeRead?.();
+		return store;
+	}
+
 	private async readStore(): Promise<OAuthStore> {
 		try {
-			const store = normalizeStore(JSON.parse(await readFile(this.storePath(), 'utf8')));
-			await this.storeRead?.();
-			return store;
+			return await this.readExistingStore();
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
 				return {

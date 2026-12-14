@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { LumbreApiError, REQUEST_TIMEOUT_MS, unauthorizedApiError } from './lumbre-client.js';
+import { LumbreApiError, REQUEST_TIMEOUT_MS } from './lumbre-client.js';
 import { LUMBRE_APP_ORIGIN, readBoundedJson } from './lumbre-oauth-backchannel.js';
 const MAX_MAIL_BYTES = 512 * 1024;
 /** Tanto la app como JSON Schema cuentan puntos de código, no unidades UTF-16. */
@@ -31,9 +31,7 @@ const responses = {
 const unavailable = 'No se pudo verificar el acceso a Correo o la respuesta de Lumbre.';
 /** Los errores del proveedor, los cuerpos de error y los fallos de red pueden
  * contener datos privados. Solo pasan mensajes nuestros y una espera numérica. */
-async function mailError(config, response) {
-    if (response.status === 401)
-        return unauthorizedApiError(config);
+async function mailError(response) {
     if (response.status === 429) {
         const retry = response.headers.get('retry-after');
         const seconds = retry && /^[1-9]\d{0,5}$/.test(retry) ? Number(retry) : 60;
@@ -50,7 +48,8 @@ async function mailError(config, response) {
         }
         return new LumbreApiError('Conflicto de propuesta. Comprueba la operación en Lumbre antes de repetirla.', 409);
     }
-    if (response.status === 403 || response.status === 404) {
+    // Un buzón o módulo sin acceso no invalida el bearer para las demás herramientas.
+    if ([401, 403, 404].includes(response.status)) {
         return new LumbreApiError('Correo no disponible para esta conexión, buzón o selección.', response.status);
     }
     return new LumbreApiError(unavailable, response.status);
@@ -68,7 +67,7 @@ async function postMail(config, input) {
     });
     try {
         if (!response.ok)
-            return await mailError(config, response);
+            return await mailError(response);
         return responses[input.op].parse(await readBoundedJson(response, MAX_MAIL_BYTES));
     }
     finally {

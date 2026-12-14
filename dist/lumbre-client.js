@@ -20,10 +20,10 @@ export class LumbreApiError extends Error {
  * lo lee (nunca configuró ningún `LUMBRE_TOKEN`) ni le dice cómo arreglarlo:
  * el problema no es un env var suyo, es la autorización OAuth con Lumbre.
  *
- * Por ser el único sitio por el que pasa todo 401, es también donde se avisa
- * a `config.onUnauthorized`.
+ * Avisa a `config.onUnauthorized` solo para el rechazo de la credencial.
+ * Un 401 específico del permiso de Correo se resuelve en `mail-client.ts`.
  */
-export function unauthorizedApiError(config) {
+function unauthorizedApiError(config) {
     config.onUnauthorized?.();
     if (config.authMode === 'oauth') {
         return new LumbreApiError('La autorización OAuth de Lumbre no es válida o fue revocada. Vuelve a conectar Lumbre desde tu cliente.', 401);
