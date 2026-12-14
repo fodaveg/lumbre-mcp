@@ -208,9 +208,10 @@ export function validateAuthorizationUrl(value: string): string {
 	return url.toString();
 }
 
-async function readBoundedJson(response: Response): Promise<unknown> {
+export async function readBoundedJson(response: Response, maxBytes = MAX_RESPONSE_BYTES): Promise<unknown> {
 	const declared = Number(response.headers.get('content-length'));
-	if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) {
+	if (Number.isFinite(declared) && declared > maxBytes) {
+		await response.body?.cancel().catch(() => undefined);
 		throw new BackchannelError('invalid', 'La respuesta de Lumbre supera el límite permitido.');
 	}
 	const contentType = (response.headers.get('content-type') ?? '').split(';', 1)[0]?.trim().toLowerCase();
@@ -226,7 +227,7 @@ async function readBoundedJson(response: Response): Promise<unknown> {
 		const { done, value } = await reader.read();
 		if (done) break;
 		size += value.byteLength;
-		if (size > MAX_RESPONSE_BYTES) {
+		if (size > maxBytes) {
 			await reader.cancel();
 			throw new BackchannelError('invalid', 'La respuesta de Lumbre supera el límite permitido.');
 		}
@@ -284,6 +285,11 @@ const LUMBRE_MCP_PATH = '/api/integrations/lumbre-mcp/';
 /** Ruta del canje con Sumego (main de Lumbre e0fdd69c7 + 6cfe83b25). */
 export const SUMEGO_EXCHANGE_PATH = `${LUMBRE_MCP_PATH}sumego/exchange`;
 
+/** El mismo secreto autentica ambos sentidos del canal entre Lumbre y el relé. */
+export function validBackchannelSecret(secret: string): boolean {
+	return secret.length >= 32 && secret.length <= 512 && !/[\r\n]/.test(secret);
+}
+
 export class LumbreBackchannel implements LumbreBackchannelApi {
 	private readonly baseUrl: string;
 	private readonly secret: string;
@@ -302,7 +308,7 @@ export class LumbreBackchannel implements LumbreBackchannelApi {
 	}
 
 	ensureConfigured(): void {
-		if (this.secret.length < 32 || this.secret.length > 512 || /[\r\n]/.test(this.secret)) {
+		if (!validBackchannelSecret(this.secret)) {
 			throw new Error('LUMBRE_MCP_BACKCHANNEL_SECRET debe tener entre 32 y 512 caracteres y no contener saltos de línea');
 		}
 	}

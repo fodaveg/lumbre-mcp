@@ -30,8 +30,8 @@ const CREDENTIAL_ID = '22222222-2222-4222-8222-222222222222';
 const servers: Server[] = [];
 const stateDirs: string[] = [];
 
-async function listen(oauth: OAuthService): Promise<string> {
-	const server = createHttpApp('https://app.lumbre.test', oauth);
+async function listen(oauth: OAuthService, appUrl = 'https://app.lumbre.test'): Promise<string> {
+	const server = createHttpApp(appUrl, oauth);
 	// `keepAliveTimeout` por defecto son 5 s, y `fetch` (undici) reutiliza
 	// sockets de su pool. Este fichero dura ya varios segundos —hay un test que
 	// mantiene una subida abierta 2 s—, así que un socket abierto al principio
@@ -3846,5 +3846,140 @@ describe('registro dinámico restringido: Mistral Vibe y el client público de V
 		} finally {
 			delete process.env.LUMBRE_MCP_DCR_CLIENT_NAMES;
 		}
+	});
+});
+
+describe('Correo por OAuth', () => {
+	const path = '/oauth/mail/introspect';
+	const headers = { authorization: `Bearer ${BACKCHANNEL_SECRET}`, 'content-type': 'application/json' };
+
+	beforeEach(() => {
+		vi.stubEnv('LUMBRE_MCP_MAIL_ENABLED', '1');
+	});
+
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
+	});
+
+	async function introspect(url: string, credentialId: string) {
+		const response = await fetch(url + path, { method: 'POST', headers, body: JSON.stringify({ credentialId }) });
+		expect(response.headers.get('cache-control')).toContain('no-store');
+		expect(response.status).toBe(200);
+		return response.json();
+	}
+
+	async function rpc(url: string, bearer: string, method: string, params = {}) {
+		const response = await fetch(url + '/mcp', {
+			method: 'POST',
+			headers: { ...headers, authorization: `Bearer ${bearer}`, accept: 'application/json, text/event-stream' },
+			body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
+		});
+		expect(response.headers.get('cache-control')).toContain('no-store');
+		expect(response.status).toBe(200);
+		return (await response.json()).result;
+	}
+
+	it('sin activación ni siquiera OAuth anuncia Correo o contesta introspecciones', async () => {
+		vi.stubEnv('LUMBRE_MCP_MAIL_ENABLED', undefined);
+		const url = await listen(new OAuthService({ stateDir: await newStateDir(), fetch: oauthFetch() }), 'https://app.lumbre.pro');
+		const { access } = await issueTokens(url);
+		expect(JSON.stringify(await rpc(url, access, 'tools/list'))).not.toContain('mail_read');
+		expect((await fetch(url + path, { method: 'POST', headers })).status).toBe(404);
+	});
+
+	it('exige secreto de canal, POST, JSON estricto y URL sin parámetros', async () => {
+		const url = await listen(new OAuthService({ stateDir: await newStateDir(), fetch: oauthFetch() }), 'https://app.lumbre.pro');
+		const { access } = await issueTokens(url);
+		const body = JSON.stringify({ credentialId: CREDENTIAL_ID });
+		const request = { method: 'POST', headers, body };
+		for (const secret of [access, UPSTREAM_TOKEN, 'no-es-el-secreto']) {
+			const denied = await fetch(url + path, {
+				...request, headers: { ...headers, authorization: `Bearer ${secret}` }
+			});
+			expect(denied.status).toBe(401);
+			expect(await denied.json()).toEqual({});
+		}
+		expect((await fetch(url + path, { headers })).status).toBe(405);
+		expect((await fetch(url + path + '?id=1', request)).status).toBe(400);
+		expect((await fetch(url + path, { ...request, headers: { authorization: headers.authorization } })).status).toBe(400);
+		for (const invalid of ['{', 'null', '{"credentialId":"x"}', JSON.stringify({ credentialId: CREDENTIAL_ID, userId: 'x' })]) {
+			expect((await fetch(url + path, { ...request, body: invalid })).status).toBe(400);
+		}
+	});
+
+	it('separa código, familia, rotación, caducidad y revocación en cola de otra conexión', async () => {
+		let now = Date.now();
+		const farm = credentialFarm();
+		const stateDir = await newStateDir();
+		const url = await listen(new OAuthService({
+			stateDir, now: () => now, fetch: farm.fetch({ revokeStatus: 503 }), backchannelRetryDelaysMs: []
+		}));
+		const { code } = await authorize(url);
+		const [first] = [...farm.credentials.values()];
+		expect(await introspect(url, first)).toEqual({ active: false });
+		const tokens = await exchangeCode(url, code);
+		await issueTokens(url);
+		const second = [...farm.credentials.values()][1];
+		const rotated = await rotate(url, String(tokens.refresh_token));
+		expect(await introspect(url, first)).toEqual({ active: true });
+		expect((await revokeFromClient(url, rotated.access)).status).toBe(200);
+		expect((await readStoredState(stateDir)).revocationOutbox).toMatchObject([{ credentialId: first }]);
+		expect(await introspect(url, first)).toEqual({ active: false });
+		now += 2 * 60 * 60_000;
+		expect(await introspect(url, second)).toEqual({ active: true });
+		now += 30 * 24 * 60 * 60_000;
+		expect(await introspect(url, second)).toEqual({ active: false });
+	});
+
+	it('no usa un resultado positivo en caché si el almacén deja de poder leerse', async () => {
+		const stateDir = await newStateDir();
+		const url = await listen(new OAuthService({ stateDir, fetch: oauthFetch() }));
+		await issueTokens(url);
+		expect(await introspect(url, CREDENTIAL_ID)).toEqual({ active: true });
+		await writeFile(join(stateDir, 'oauth-store.json'), '{');
+		const response = await fetch(url + path, { method: 'POST', headers, body: JSON.stringify({ credentialId: CREDENTIAL_ID }) });
+		expect(response.status).toBe(503);
+		expect(await response.json()).toEqual({});
+	});
+
+	it('reserva las tools a OAuth y descarta datos en vuelo cuando se revoca antes de devolverlos', async () => {
+		const stateDir = await newStateDir();
+		const service = new OAuthService({
+			stateDir, fetch: oauthFetch({ revokeStatus: 503 }), backchannelRetryDelaysMs: []
+		});
+		const url = await listen(service, 'https://app.lumbre.pro');
+		const { access } = await issueTokens(url);
+		const otherOrigin = await listen(service);
+		expect(JSON.stringify(await rpc(otherOrigin, access, 'tools/list'))).not.toContain('mail_read');
+		const oauthTools = await rpc(url, access, 'tools/list');
+		for (const name of ['mail_read', 'mail_propose']) {
+			expect(oauthTools.tools).toContainEqual(expect.objectContaining({ name }));
+			expect(JSON.stringify(await rpc(url, UPSTREAM_TOKEN, 'tools/list'))).not.toContain(name);
+		}
+
+		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const localFetch = globalThis.fetch;
+		const mail = vi.fn(async () => {
+			await revokeFromClient(url, access);
+			return Response.json({ accounts: [{ id: randomUUID(), label: 'buzón privado' }] });
+		}).mockResolvedValueOnce(Response.json({ messages: [], truncated: false }));
+		vi.stubGlobal('fetch', (async (input, init) => {
+			if (String(input).startsWith(url + '/')) return localFetch(input, init);
+			return mail();
+		}) satisfies typeof fetch);
+		const resultBefore = await rpc(url, access, 'tools/call', {
+			name: 'mail_read', arguments: { op: 'search', accountId: randomUUID(), query: 'consulta privada' }
+		});
+		expect(resultBefore.isError).not.toBe(true);
+		expect(JSON.stringify(resultBefore)).toContain('messages');
+		const result = await rpc(url, access, 'tools/call', { name: 'mail_read', arguments: { op: 'accounts' } });
+		expect(mail).toHaveBeenCalledTimes(2);
+		expect(result.isError).toBe(true);
+		expect(JSON.stringify(result)).not.toContain('buzón privado');
+		expect(JSON.stringify(log.mock.calls)).not.toMatch(/buzón privado|consulta privada/);
+		expect(await readFile(join(stateDir, 'oauth-store.json'), 'utf8')).not.toMatch(/buzón privado|consulta privada/);
+		expect((await readStoredState(stateDir)).revocationOutbox).toHaveLength(1);
 	});
 });

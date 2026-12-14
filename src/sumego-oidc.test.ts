@@ -1003,6 +1003,17 @@ describe('login con Sumego en el relé', () => {
 		expect(h.lumbre.sumegoExchanges).toHaveLength(0);
 	});
 
+	it.each(['0', '1'])('el consentimiento solo anuncia Correo si está disponible (%s)', async (flag) => {
+		vi.stubEnv('LUMBRE_MCP_MAIL_ENABLED', flag);
+		try {
+			const { html } = await reachConsent(await harness());
+			expect(html.includes('Correo queda desactivado')).toBe(flag === '1');
+			if (flag === '1') expect(html).toContain('Revocar el acceso no recupera lo ya entregado');
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
 	it('la página de consentimiento escapa el nombre del cliente y lleva CSP estricta y no-store', async () => {
 		const h = await harness(SUMEGO_LOGIN, '<script>alert("x")</script> & "Claude"');
 		const { location, cookie } = await startLogin(h);

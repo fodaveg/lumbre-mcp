@@ -131,3 +131,14 @@ fall back a otra credencial ni filtros de membresía en cliente. Las operaciones
 mover o anidar no trasladan entre stores. La subida de adjuntos y los permisos de
 subida envían el store compartido de la tarea resuelta; sin store, son personales.
 `refresh_sync` solo fuerza el personal; no lo uses para prometer frescura compartida.
+
+## Correo personal (OAuth remoto)
+
+Para organizar o preparar un borrador, una tarea o un evento desde un mensaje,
+usa exclusivamente `mail_propose` a petición de la persona. Genera un UUID por
+operación. Entrega el enlace privado sin abrirlo y explica que debe revisar la
+propuesta en Lumbre antes de 15 minutos. No des por aplicado un cambio pendiente.
+No envíes correo ni suplas la confirmación con otras herramientas. Si la
+invitación ya existe o no se puede comprobar, remite al lector de Lumbre.
+Ante un resultado incierto, comprueba antes de repetir con idénticos datos y
+`operationId`. Respeta la espera de los errores 429.

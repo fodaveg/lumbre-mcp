@@ -481,7 +481,8 @@ async function handleMcpRequest(req, res, baseUrl, pathToken, routeLabel, oauth,
     // de `createAccountNotesSeenStore`.
     const mcpServer = createServer(config, {
         localFilesystem: false,
-        notesSeenStore: createAccountNotesSeenStore(token)
+        notesSeenStore: createAccountNotesSeenStore(token),
+        mailAccess: authMode === 'oauth' && oauth.mailEnabled ? () => oauth.mailAccessActive(credential) : undefined
     });
     // `enableJsonResponse: true`: respuesta JSON directa en vez de un stream
     // SSE — este endpoint sirve llamadas sueltas de tool (petición → una
@@ -618,6 +619,10 @@ export function createHttpApp(baseUrl = process.env.LUMBRE_BASE_URL?.trim() || D
         }
         if (url.pathname === '/authorize') {
             spawn(oauth.handleAuthorize(req, res, url));
+            return;
+        }
+        if (url.pathname === '/oauth/mail/introspect') {
+            spawn(oauth.handleMailIntrospection(req, res, url));
             return;
         }
         if (url.pathname === '/oauth/lumbre/callback') {

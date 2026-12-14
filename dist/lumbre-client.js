@@ -23,7 +23,7 @@ export class LumbreApiError extends Error {
  * Por ser el único sitio por el que pasa todo 401, es también donde se avisa
  * a `config.onUnauthorized`.
  */
-function unauthorizedApiError(config) {
+export function unauthorizedApiError(config) {
     config.onUnauthorized?.();
     if (config.authMode === 'oauth') {
         return new LumbreApiError('La autorización OAuth de Lumbre no es válida o fue revocada. Vuelve a conectar Lumbre desde tu cliente.', 401);

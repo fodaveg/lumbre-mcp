@@ -432,35 +432,35 @@ export const organizeStrictOpSchema = z.discriminatedUnion('op', [
  */
 export const mutateTasksOpSchema = z
 	.object({
-		op: z.string().describe('Operación — las 20 de esta tool, contrato en `ops`'),
-		taskId: z.string().guid().optional().describe('Id de la tarea — ver list_tasks/get_task'),
+		op: z.string(),
+		taskId: z.string().guid().optional().describe('Ver list_tasks/get_task'),
 		// La forma se valida por-op para conservar éxito parcial.
 		assigneeId: z.unknown().optional().describe(assigneeIdSchema.description!),
-		subtaskId: z.string().guid().optional().describe('Id de la subtarea — ver get_task de su tarea padre'),
+		subtaskId: z.string().guid().optional().describe('Ver get_task de la madre'),
 		parentId: z
 			.union([z.string().guid(), z.null()])
 			.optional()
-			.describe('set_parent: madre, o null'),
-		listId: z.string().guid().optional().describe('Id del proyecto o área destino de un add_task'),
-		spaceId: z.string().guid().optional().describe('add_task: espacio compartido destino (con list o listId)'),
+			.describe('Madre o null'),
+		listId: z.string().guid().optional().describe('Destino de add_task'),
+		spaceId: z.string().guid().optional().describe('add_task con list o listId'),
 		habitId: z
 			.string()
 			.guid()
 			.optional()
-			.describe('Id del hábito (ops *_habit) — ver list_habits'),
+			.describe('Ver list_habits'),
 		seriesId: z
 			.string()
 			.guid()
 			.optional()
 			.describe(
-				'skip_occurrence: id de la SEMILLA (list_tasks/get_task la muestran como "semilla"; cada ocurrencia, "serie:<id>")'
+				'Semilla de la serie (serie:<id> en cada ocurrencia)'
 			),
 		occurrenceId: z
 			.string()
 			.guid()
 			.optional()
 			.describe(
-				'skip_occurrence: id de la fila de la ocurrencia en list_tasks; imprescindible si se movió de día'
+				'Fila en list_tasks, obligatoria si cambió de día'
 			),
 		// `text`/`content`/`deadline`: sin describe propio — el nombre del campo
 		// ya lo dice todo (texto de la tarea nueva o su nuevo texto, fecha
@@ -500,17 +500,17 @@ export const mutateTasksOpSchema = z
 		reminders: z
 			.array(z.number().int().nonnegative())
 			.optional()
-			.describe('update: minutos antes de time; [] los quita'),
-		expectedContent: z.string().optional().describe('update: content leído; si cambió, la op da conflict'),
+			.describe('Minutos antes de time, [] quita'),
+		expectedContent: z.string().optional().describe('content leído, conflict si cambió'),
 		expectedNotes: z.string().optional(),
-		subtasks: subtasksSchema.optional().describe('Textos de las subtareas (máx. 50, 500 caracteres cada una)'),
-		done: z.boolean().optional().describe('true = completar (default); false = desmarcar'),
-		cancelled: z.boolean().optional().describe('true = cancelar (default); false = quitar la cancelación'),
-		until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('set_waiting: fecha de reconsulta, estrictamente futura'),
+		subtasks: subtasksSchema.optional(),
+		done: z.boolean().optional().describe('true por defecto, false desmarca'),
+		cancelled: z.boolean().optional().describe('true por defecto, false revierte'),
+		until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('Reconsulta futura'),
 		for: z
 			.union([z.string().max(2000), z.null()])
 			.optional()
-			.describe('set_waiting: a quién o qué se espera (texto libre)')
+			.describe('A quién o qué se espera')
 	})
 	.passthrough();
 
@@ -522,28 +522,28 @@ export const mutateTasksOpSchema = z
  */
 export const organizeOpSchema = z
 	.object({
-		op: z.string().describe('Operación — las 15 de esta tool, contrato en `ops`'),
-		taskId: z.string().guid().optional().describe('Id de la tarea a borrar o mover — ver list_tasks/get_task'),
-		habitId: z.string().guid().optional().describe('Id del hábito (delete_habit) — ver list_habits'),
-		sectionId: z.string().guid().optional().describe('Id de la sección — ver el campo sectionId de una tarea que viva en ella'),
+		op: z.string(),
+		taskId: z.string().guid().optional().describe('Ver list_tasks/get_task'),
+		habitId: z.string().guid().optional().describe('Ver list_habits'),
+		sectionId: z.string().guid().optional().describe('sectionId de una tarea de esa sección'),
 		listId: z
 			.union([z.string().guid(), z.null()])
 			.optional()
-			.describe('Id del proyecto o área: destino, objetivo, o uno que generes tú para encadenar con create_list'),
-		parentId: z.union([z.string().guid(), z.null()]).optional().describe('Id del proyecto o área padre, o null para desanidar'),
+			.describe('Proyecto o área, admite ID propio en create_list'),
+		parentId: z.union([z.string().guid(), z.null()]).optional().describe('Padre o null para desanidar'),
 		// `name`/`icon`: sin describe propio — su semántica (nombre del proyecto
 		// o área, emoji del proyecto) ya la dice el nombre del campo.
 		name: z.string().min(1).max(200).optional(),
-		list: z.string().max(200).optional().describe('Proyecto o área destino (se crea como proyecto si no existe)'),
+		list: z.string().max(200).optional().describe('Destino, crea proyecto si falta'),
 		notes: z
 			.union([z.string().max(10000), z.null()])
 			.optional()
-			.describe('Nota del proyecto o área (reemplaza la anterior entera; null la borra)'),
+			.describe('Reemplaza la nota, null la borra'),
 		color: z.string().max(20).optional().describe('red|amber|green|blue|violet|pink, o un hex libre "#rrggbb"'),
 		icon: z.string().max(16).optional(),
-		revive: z.boolean().optional().describe('true restaura una nota de proyecto o área borrada previamente'),
-		listKind: z.enum(['area', 'project']).optional().describe('create_list/set_list_kind: tipo visible del contenedor'),
-		spaceId: z.string().guid().optional().describe('create_list: espacio compartido donde nace (ausente = personal)'),
+		revive: z.boolean().optional().describe('Restaura la nota borrada'),
+		listKind: z.enum(['area', 'project']).optional().describe('Tipo de lista'),
+		spaceId: z.string().guid().optional().describe('create_list, por defecto personal'),
 		// `as`/`when`/`deadline` laxos a propósito: el formato lo valida el schema
 		// estricto, por-op, con un mensaje legible y sin tumbar el lote.
 		as: z.string().optional(),
@@ -796,19 +796,15 @@ export function registerBatchTool(server: McpServer, ctx: ToolCtx) {
 		'mutate_tasks',
 		{
 			description:
-				`Opera sobre UNA TAREA, en lote (ops y contrato en \`ops\`; restore saca de la Papelera, ` +
-				`archive/unarchive es visibilidad, las *_habit operan sobre un hábito, no una tarea). ` +
-				`Vía ÚNICA para mutar una tarea, varias en UNA llamada. Borrar y reorganizar están en organize. ` +
-				`Éxito PARCIAL: una op inválida no bloquea las demás — el resultado detalla qué falló por posición ` +
-				`y el taskId de cada add_task creada. ${OUTCOME_NOTE}`,
+				`Lote de tareas. restore recupera de Papelera, archive/unarchive cambia visibilidad, *_habit opera sobre hábitos. ` +
+				`Borra y reorganiza con organize. Éxito parcial por posición y taskId de cada alta. ${OUTCOME_NOTE}`,
 			inputSchema: {
 				ops: z
 					.array(mutateTasksOpSchema)
 					.min(1)
 					.max(200)
 					.describe(
-						'Ops en orden (máx. 200). Contrato por-op ' +
-							'(`*` = obligatorio, el resto opcional): add_task: text* [list|listId, assigneeId, section, ' +
+						'En orden (* obligatorio): add_task: text* [list|listId, assigneeId, section, ' +
 							'priority, date, someday, deadline, time, recurrence, subtasks, notes, tags, spaceId] (text literal, sin ' +
 							'interpretar fechas ni #etiquetas) · complete: taskId* ' +
 							'[done] · cancel: taskId* [cancelled] · update: taskId*, ≥1 de [content, notes, tags, ' +
@@ -849,18 +845,15 @@ export function registerBatchTool(server: McpServer, ctx: ToolCtx) {
 		{
 			annotations: { destructiveHint: true },
 			description:
-				`Reorganiza y borra: tareas (delete), secciones, proyectos, áreas y hábitos (contrato en \`ops\`). ` +
-				`Vía ÚNICA para proyectos, áreas y secciones; la única que borra. Sin deshacer: confirma con el usuario antes. ` +
-				`Mismo lote y mismo éxito PARCIAL que mutate_tasks, con el listId de cada ` +
-				`create_list; para encadenar en el MISMO lote, dale tú ese listId (uuid v4). ${OUTCOME_NOTE}`,
+				`Reorganiza y borra: tareas, secciones, proyectos, áreas y hábitos. Sin deshacer: confirma con el usuario antes. ` +
+				`Éxito parcial. create_list devuelve listId. Para encadenar en el lote, asígnalo tú (uuid v4). ${OUTCOME_NOTE}`,
 			inputSchema: {
 				ops: z
 					.array(organizeOpSchema)
 					.min(1)
 					.max(200)
 					.describe(
-						'Ops en orden (máx. 200). Contrato por-op ' +
-							'(`*` = obligatorio, el resto opcional): delete: taskId* · remove_section: sectionId* · ' +
+						'En orden (* obligatorio): delete: taskId* · remove_section: sectionId* · ' +
 							'create_section: listId*, name* [sectionId] · ' +
 							'create_list: name* [color, icon, listId, listKind, spaceId, parentId] · nest_list: listId*, parentId* · ' +
 							'rename_list: listId*, name* · remove_list: listId* · set_list_notes: listId*, notes* ' +

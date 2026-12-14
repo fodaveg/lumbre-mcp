@@ -6,6 +6,8 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { stripToolsListSchema } from './schema-strip.js';
 import type { LumbreConfig } from './lumbre-client.js';
 import type { ToolCtx } from './tools/shared.js';
+import { LUMBRE_APP_ORIGIN } from './lumbre-oauth-backchannel.js';
+import { MAIL_INSTRUCTIONS, registerMailTools } from './tools/mail.js';
 import { registerSyncTools } from './tools/sync.js';
 import { registerAttachmentTools } from './tools/attachments.js';
 import { registerListTools } from './tools/lists.js';
@@ -160,6 +162,8 @@ function loadConfig(): LumbreConfig {
  * memoria por-request, en vez de fichero).
  */
 export interface CreateServerOptions {
+	/** Solo el relé OAuth activado puede revalidar el bearer de esta petición. */
+	mailAccess?: () => Promise<boolean>;
 	/** Huella de notas vistas (ver `notes.ts`) — default `fileNotesSeenStore`
 	 *  (el fichero en `XDG_STATE_HOME`, el que usa el arranque stdio). */
 	notesSeenStore?: NotesSeenStore;
@@ -235,7 +239,10 @@ export function createServer(config: LumbreConfig, opts: CreateServerOptions = {
 	const localFilesystem = opts.localFilesystem ?? true;
 	const toolset = opts.toolset ?? 'all';
 
-	const server = new McpServer({ name: 'lumbre-mcp', version: PACKAGE_VERSION }, { instructions: SERVER_INSTRUCTIONS });
+	const mailAccess = !localFilesystem && toolset === 'all' &&
+		config.authMode === 'oauth' && config.baseUrl === LUMBRE_APP_ORIGIN ? opts.mailAccess : undefined;
+	const instructions = mailAccess ? `${SERVER_INSTRUCTIONS} ${MAIL_INSTRUCTIONS}` : SERVER_INSTRUCTIONS;
+	const server = new McpServer({ name: 'lumbre-mcp', version: PACKAGE_VERSION }, { instructions });
 
 	// Contexto explícito para las familias YA migradas a `src/tools/` (ver el
 	// JSDoc de `ToolCtx`) — crece según avanza la partición de este fichero.
@@ -302,6 +309,7 @@ export function createServer(config: LumbreConfig, opts: CreateServerOptions = {
 	// lectura vía `GET /api/habits`. Igual que BRL, un add-on de otro dominio
 	// que no son tareas — se registra justo después por el mismo motivo.
 	const { listHabitsTool } = registerHabitTools(server, ctx);
+	if (mailAccess) registerMailTools(server, config, mailAccess);
 
 	// Familia «sync» (`src/tools/sync.ts`, ver su JSDoc: por qué `refresh_sync`
 	// casi nunca hace falta tras una escritura de ESTE MCP) — AL FINAL a

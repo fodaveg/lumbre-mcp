@@ -104,7 +104,8 @@ mcp.lumbre.pro {
 	}
 
 	# Todo lo demás va al relé tal cual, y así llegan las rutas OAuth:
-	# `/authorize`, `/token`, `/revoke`, `/oauth/lumbre/callback` y las del
+	# `/authorize`, `/token`, `/revoke`, `/oauth/lumbre/callback` y
+	# `/oauth/mail/introspect` (con Authorization intacta). También las del
 	# login con Sumego, `/oauth/sumego/callback`, `/oauth/sumego/consent` y
 	# `/oauth/sumego/backchannel-logout` (esta última la llama el servidor de
 	# Sumego desde el mismo VPS). Ninguna necesita un handle propio: no

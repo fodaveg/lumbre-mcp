@@ -4,6 +4,8 @@ import { pathToFileURL } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { stripToolsListSchema } from './schema-strip.js';
+import { LUMBRE_APP_ORIGIN } from './lumbre-oauth-backchannel.js';
+import { MAIL_INSTRUCTIONS, registerMailTools } from './tools/mail.js';
 import { registerSyncTools } from './tools/sync.js';
 import { registerAttachmentTools } from './tools/attachments.js';
 import { registerListTools } from './tools/lists.js';
@@ -168,7 +170,10 @@ export function createServer(config, opts = {}) {
     const { taskCache, brlCache } = getExistenceCachesForToken(config.token, EXISTENCE_CACHE_TTL_MS, opts.now ?? Date.now);
     const localFilesystem = opts.localFilesystem ?? true;
     const toolset = opts.toolset ?? 'all';
-    const server = new McpServer({ name: 'lumbre-mcp', version: PACKAGE_VERSION }, { instructions: SERVER_INSTRUCTIONS });
+    const mailAccess = !localFilesystem && toolset === 'all' &&
+        config.authMode === 'oauth' && config.baseUrl === LUMBRE_APP_ORIGIN ? opts.mailAccess : undefined;
+    const instructions = mailAccess ? `${SERVER_INSTRUCTIONS} ${MAIL_INSTRUCTIONS}` : SERVER_INSTRUCTIONS;
+    const server = new McpServer({ name: 'lumbre-mcp', version: PACKAGE_VERSION }, { instructions });
     // Contexto explícito para las familias YA migradas a `src/tools/` (ver el
     // JSDoc de `ToolCtx`) — crece según avanza la partición de este fichero.
     const ctx = { config, taskCache, brlCache, notesSeenStore, localFilesystem };
@@ -216,6 +221,8 @@ export function createServer(config, opts = {}) {
     // lectura vía `GET /api/habits`. Igual que BRL, un add-on de otro dominio
     // que no son tareas — se registra justo después por el mismo motivo.
     const { listHabitsTool } = registerHabitTools(server, ctx);
+    if (mailAccess)
+        registerMailTools(server, config, mailAccess);
     // Familia «sync» (`src/tools/sync.ts`, ver su JSDoc: por qué `refresh_sync`
     // casi nunca hace falta tras una escritura de ESTE MCP) — AL FINAL a
     // propósito, ver el comentario de arriba.

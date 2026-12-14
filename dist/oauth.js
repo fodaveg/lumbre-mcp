@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEq
 import { chmod, link, mkdir, open, readdir, readFile, rename, stat, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { BackchannelError, LUMBRE_OAUTH_CALLBACK, LumbreBackchannel, isValidRequestId } from './lumbre-oauth-backchannel.js';
+import { BackchannelError, LUMBRE_OAUTH_CALLBACK, LumbreBackchannel, isValidRequestId, validBackchannelSecret } from './lumbre-oauth-backchannel.js';
 import { forgetAccountNotesSeen, pruneStaleAccountNotesSeen } from './notes.js';
 import { SUMEGO_PERSON_MESSAGES, exchangeFailure } from './sumego-messages.js';
 import { OidcError, SumegoOidcClient, loginConfigFromEnv } from './sumego-oidc.js';
@@ -1471,6 +1471,8 @@ export class OAuthService {
     storeRead;
     linkFile;
     backchannel;
+    backchannelSecret;
+    mailEnabled;
     encryptionKey;
     keyPromise;
     rateWindows = new Map();
@@ -1556,9 +1558,11 @@ export class OAuthService {
         this.persistenceStep = options.persistenceStep;
         this.storeRead = options.storeRead;
         this.linkFile = options.linkFile ?? link;
+        this.backchannelSecret = (options.backchannelSecret ?? process.env.LUMBRE_MCP_BACKCHANNEL_SECRET ?? '').trim();
+        this.mailEnabled = process.env.LUMBRE_MCP_MAIL_ENABLED === '1' && validBackchannelSecret(this.backchannelSecret);
         this.backchannel = options.backchannel ?? new LumbreBackchannel({
             baseUrl: options.lumbreAppBaseUrl ?? process.env.LUMBRE_APP_BASE_URL,
-            secret: options.backchannelSecret ?? process.env.LUMBRE_MCP_BACKCHANNEL_SECRET,
+            secret: this.backchannelSecret,
             fetch: this.fetchFn,
             retryDelaysMs: options.backchannelRetryDelaysMs
         });
@@ -2440,6 +2444,12 @@ export class OAuthService {
             referrerPolicy: 'same-origin',
             body: `<h1>¿Dar acceso a ${clientName} a tu Lumbre?</h1>` +
                 `<p>${clientName} podrá leer y cambiar tus tareas, proyectos y áreas de Lumbre en tu nombre, hasta que lo desconectes.</p>` +
+                (this.mailEnabled
+                    ? '<p>Correo queda desactivado. En Integraciones podrás autorizar cada buzón por separado. ' +
+                        'El asistente podrá leer mensajes y proponer cambios, respuestas, tareas o eventos que revisarás en Lumbre. ' +
+                        'Varias consultas pueden revelar gran parte del buzón. El asistente puede conservar esos datos según sus propias condiciones. ' +
+                        'Revocar el acceso no recupera lo ya entregado.</p>'
+                    : '') +
                 '<dl>' +
                 `<dt>Aplicación</dt><dd>${clientName}</dd>` +
                 `<dt>Vuelve a</dt><dd>${escapeHtml(redirect.host)}</dd>` +
@@ -3469,6 +3479,66 @@ export class OAuthService {
         finally {
             release?.();
         }
+    }
+    /** Introspección inversa. Solo Lumbre pregunta por la familia, nunca por el
+     * access de corta duración que presentó una herramienta antes de rotar. */
+    async handleMailIntrospection(req, res, url) {
+        if (!this.mailEnabled)
+            return json(res, 404, {});
+        if (req.method !== 'POST')
+            return json(res, 405, {});
+        if (!equalText(req.headers.authorization ?? '', `Bearer ${this.backchannelSecret}`)) {
+            return json(res, 401, {});
+        }
+        if (url.search || req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
+            return json(res, 400, {});
+        }
+        let input;
+        try {
+            input = JSON.parse(await readLimitedBody(req, 256, this.formReadTimeoutMs));
+        }
+        catch (error) {
+            return json(res, error instanceof OAuthError ? error.status : 400, {});
+        }
+        if (typeof input?.credentialId !== 'string' || Object.keys(input).length !== 1 || !isValidRequestId(input.credentialId)) {
+            return json(res, 400, {});
+        }
+        try {
+            const active = await this.mailGrantActive((grant) => grant.credentialId === input.credentialId);
+            json(res, 200, { active });
+        }
+        catch {
+            // Una avería no equivale a una baja definitiva al purgar permisos en Lumbre.
+            json(res, 503, {});
+        }
+    }
+    /** Revalida el bearer de la petición justo antes de liberar datos al cliente. */
+    async mailAccessActive(access) {
+        const hash = digest(access);
+        return this.mailGrantActive((grant) => matchesHash(grant.accessHash, hash) && grant.accessExpiresAt > this.now());
+    }
+    /** Sin caché ni barrido. Si una escritura se cruza con la lectura, se descarta
+     * esa foto. Un código sin canjear o una baja pendiente de ACK nunca son grants. */
+    async mailGrantActive(matches) {
+        if (!this.mailEnabled)
+            return false;
+        const pending = this.writeQueue;
+        await pending;
+        if (!(await pathExists(this.storePath())))
+            throw new Error('Almacén OAuth no disponible.');
+        const store = await this.readStore();
+        const key = await this.key();
+        if (pending !== this.writeQueue)
+            throw new Error('Cambió el almacén OAuth durante la comprobación.');
+        const grant = store.grants.find(matches);
+        const now = this.now();
+        if (!grant || grant.familyExpiresAt <= now || grant.refreshExpiresAt <= now)
+            return false;
+        if (grant.resource !== OAUTH_RESOURCE || grant.scope !== OAUTH_SCOPE)
+            return false;
+        validateStoredClientId(grant.clientId);
+        decrypt(grant.upstream, key, grantContext(grant.clientId, grant.resource, grant.scope));
+        return true;
     }
     async resolveAccessToken(token) {
         if (!token.startsWith(ACCESS_PREFIX))

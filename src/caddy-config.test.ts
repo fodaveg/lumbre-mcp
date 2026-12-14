@@ -176,6 +176,7 @@ describe('Caddy — tope del cuerpo y HSTS', () => {
 			'/token',
 			'/revoke',
 			'/oauth/lumbre/callback',
+			'/oauth/mail/introspect',
 			'/oauth/sumego/callback',
 			'/oauth/sumego/consent',
 			'/oauth/sumego/backchannel-logout'
@@ -191,6 +192,7 @@ describe('Caddy — tope del cuerpo y HSTS', () => {
 		}
 		// …y el catch-all las manda al relé.
 		expect(config).toMatch(/\n\thandle \{\n\t\treverse_proxy lumbre-mcp:8787 \{/);
+		expect(config.slice(config.indexOf('\n\thandle {'))).not.toMatch(/header_up\s+[-+]?Authorization/i);
 		for (const route of routes.filter((path) => path.startsWith('/oauth/'))) {
 			expect(config, route).toContain(route);
 		}

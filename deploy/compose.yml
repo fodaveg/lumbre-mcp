@@ -51,6 +51,8 @@ services:
       # Secreto dedicado al backchannel Lumbre<->MCP. Compose aborta antes de
       # crear el contenedor si falta; debe coincidir con el del contenedor Lumbre.
       LUMBRE_MCP_BACKCHANNEL_SECRET: '${LUMBRE_MCP_BACKCHANNEL_SECRET:?define LUMBRE_MCP_BACKCHANNEL_SECRET (minimo 32 caracteres)}'
+      # Opcional y apagado por defecto. Requiere activación también en la app.
+      LUMBRE_MCP_MAIL_ENABLED: '${LUMBRE_MCP_MAIL_ENABLED:-0}'
       # La huella de notas y el store OAuth se escriben bajo
       # `XDG_STATE_HOME/lumbre-mcp`. El volumen es obligatorio: conserva la
       # clave AES-256-GCM estable, los grants y la rotación de refresh tokens
