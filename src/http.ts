@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { LumbreConfig } from './lumbre-client.js';
 import { pruneIdleTokens } from './existence-cache.js';
+import { MAIL_SCOPE, MAIL_SCOPE_HEADER } from './mail-scope.js';
 import { createAccountNotesSeenStore } from './notes.js';
 import {
 	createOAuthService,
@@ -668,6 +669,9 @@ export function createHttpApp(
 		// la metadata OAuth conserva su `cache-control: public, max-age=300`
 		// deliberado sin excepciones repartidas por el fichero.
 
+		const mailIntrospection = url.pathname === '/oauth/mail/introspect';
+		if (mailIntrospection) res.setHeader(MAIL_SCOPE_HEADER, MAIL_SCOPE);
+
 		if (!isAllowedHost(req) || !isAllowedOrigin(req)) {
 			res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
 			res.end('Host/Origin no permitido.');
@@ -722,7 +726,7 @@ export function createHttpApp(
 			return;
 		}
 
-		if (url.pathname === '/oauth/mail/introspect') {
+		if (mailIntrospection) {
 			spawn(oauth.handleMailIntrospection(req, res, url));
 			return;
 		}

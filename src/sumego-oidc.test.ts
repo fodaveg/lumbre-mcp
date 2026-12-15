@@ -422,6 +422,17 @@ async function startLogin(h: Harness, overrides: Record<string, string> = {}): P
 	return { location: response.headers.get('location')!, cookie: setCookie.split(';', 1)[0]! };
 }
 
+/** Da de alta un cliente DCR (Mistral Vibe) y devuelve su `client_id`. */
+async function registerVibe(h: Harness): Promise<string> {
+	const response = await fetch(`${h.baseUrl}/register`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify(vibeRegistration())
+	});
+	expect(response.status).toBe(201);
+	return ((await response.json()) as { client_id: string }).client_id;
+}
+
 function callbackUrl(h: Harness, params: Record<string, string>): string {
 	return `${h.baseUrl}/oauth/sumego/callback?${new URLSearchParams(params)}`;
 }
@@ -537,7 +548,7 @@ interface StoredGrantView {
 interface StoreView {
 	grants: StoredGrantView[];
 	authorizationCodes: Array<{ redirectUri: string; sumegoRefresh?: unknown }>;
-	authorizationRequests: Array<{ clientId: string; redirectUri: string; sumego?: { refresh?: unknown } }>;
+	authorizationRequests: Array<{ clientId: string; redirectUri: string; sumego?: { refresh?: unknown; csrfHash?: string } }>;
 	registeredClients: Array<{ clientId: string; createdAt: number; expiresAt: number }>;
 }
 
@@ -1003,15 +1014,59 @@ describe('login con Sumego en el relé', () => {
 		expect(h.lumbre.sumegoExchanges).toHaveLength(0);
 	});
 
-	it.each(['0', '1'])('el consentimiento solo anuncia Correo si está disponible (%s)', async (flag) => {
+	it.each([
+		['apagado', '0', undefined],
+		['en transición', '1', undefined],
+		['activado', '1', 'mailbox-v1']
+	])('el consentimiento anuncia el alcance de Correo %s', async (_label, flag, scope) => {
 		vi.stubEnv('LUMBRE_MCP_MAIL_ENABLED', flag);
+		vi.stubEnv('LUMBRE_MCP_MAIL_SCOPE', scope);
 		try {
 			const { html } = await reachConsent(await harness());
-			expect(html.includes('Correo queda desactivado')).toBe(flag === '1');
-			if (flag === '1') expect(html).toContain('Revocar el acceso no recupera lo ya entregado');
+			expect(html).toContain('buzones personales que hayas activado o actives más adelante');
+			expect(html).toContain('Ajustes → Correo → Acceso mediante MCP');
+			expect(html).toContain('todas tus conexiones OAuth de Lumbre MCP, actuales y futuras');
+			expect(html).toContain('leer mensajes y proponer');
+			expect(html).toContain('Tú revisas y confirmas las propuestas en Lumbre');
+			expect(html).toContain('El asistente no puede enviar correo');
+			expect(html).toContain('El asistente puede conservar esos datos según sus propias condiciones');
+			expect(html).toContain('Revocar el acceso no recupera lo ya entregado');
 		} finally {
 			vi.unstubAllEnvs();
 		}
+	});
+
+	it('da el mismo aviso al cliente registrado y al cliente público de VS Code', async () => {
+		const h = await harness();
+		const clientId = await registerVibe(h);
+		for (const request of [
+			{ client_id: clientId, redirect_uri: VIBE_REDIRECT },
+			{ client_id: 'aebc6443-996d-45c2-90f0-388ff96faa56', redirect_uri: 'http://127.0.0.1:49152/callback' }
+		]) {
+			const { html } = await reachConsent(h, ANA, request);
+			expect(html).toContain('Ajustes → Correo → Acceso mediante MCP');
+			expect(html).toContain('todas tus conexiones OAuth de Lumbre MCP, actuales y futuras');
+		}
+	});
+
+	it('al reiniciar rechaza Permitir desde una página anterior al aviso de Correo', async () => {
+		const h = await harness();
+		const old = await reachConsent(h);
+		await rewriteStore(h, (store) => {
+			store.authorizationRequests[0]!.sumego!.csrfHash = createHash('sha256').update(old.csrf).digest('base64url');
+		});
+		const service = serviceFor(h, h.stateDir, SUMEGO_LOGIN);
+		const restarted = { ...h, service, baseUrl: await listen(service) };
+		const refused = await consent(restarted, { request: old.request, csrf: old.csrf, decision: 'allow' }, old.cookie);
+		expect(refused.status).toBe(403);
+		expect(await refused.text()).toContain(SUMEGO_PERSON_MESSAGES.consentInvalid);
+		expect(h.lumbre.sumegoExchanges).toHaveLength(0);
+
+		const current = await reachConsent(restarted);
+		const accepted = await consent(restarted, { request: current.request, csrf: current.csrf, decision: 'allow' }, current.cookie);
+		expect(accepted.status).toBe(302);
+		expect(new URL(accepted.headers.get('location')!).searchParams.has('code')).toBe(true);
+		expect(h.lumbre.sumegoExchanges).toHaveLength(1);
 	});
 
 	it('la página de consentimiento escapa el nombre del cliente y lleva CSP estricta y no-store', async () => {
@@ -1627,17 +1682,6 @@ describe('el refresh de Sumego de una solicitud en consentimiento se revoca si l
 	// B1 de la revisión de seguridad del 30 nov 2026: la solicitud guarda el
 	// refresh desde la vuelta de Sumego hasta el POST del consentimiento, y
 	// si salía del almacén por otro camino ese refresh quedaba vivo en Sumego.
-
-	/** Da de alta un cliente DCR (Mistral Vibe) y devuelve su `client_id`. */
-	async function registerVibe(h: Harness): Promise<string> {
-		const response = await fetch(`${h.baseUrl}/register`, {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify(vibeRegistration())
-		});
-		expect(response.status).toBe(201);
-		return ((await response.json()) as { client_id: string }).client_id;
-	}
 
 	/**
 	 * Un cliente DCR que es el más antiguo de un registro lleno, y otro
