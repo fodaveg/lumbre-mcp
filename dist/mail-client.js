@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { LumbreApiError, REQUEST_TIMEOUT_MS } from './lumbre-client.js';
 import { LUMBRE_APP_ORIGIN, readBoundedJson } from './lumbre-oauth-backchannel.js';
+import { MAIL_SCOPE, MAIL_SCOPE_HEADER } from './mail-scope.js';
 const MAX_MAIL_BYTES = 512 * 1024;
 /** Tanto la app como JSON Schema cuentan puntos de código, no unidades UTF-16. */
 export function mailText(maxLength) {
@@ -59,13 +60,20 @@ async function mailError(response) {
 async function postMail(config, input) {
     const response = await fetch(`${LUMBRE_APP_ORIGIN}/api/mail/mcp`, {
         method: 'POST',
-        headers: { authorization: `Bearer ${config.token}`, 'content-type': 'application/json' },
+        headers: {
+            authorization: `Bearer ${config.token}`,
+            'content-type': 'application/json',
+            [MAIL_SCOPE_HEADER]: MAIL_SCOPE
+        },
         body: JSON.stringify(input),
         cache: 'no-store',
         redirect: 'error',
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     });
     try {
+        // Fetch combina los valores repetidos. Solo se admite el valor único y exacto.
+        if (response.headers.get(MAIL_SCOPE_HEADER) !== MAIL_SCOPE)
+            return;
         if (!response.ok)
             return await mailError(response);
         return responses[input.op].parse(await readBoundedJson(response, MAX_MAIL_BYTES));

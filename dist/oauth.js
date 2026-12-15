@@ -3,6 +3,7 @@ import { chmod, link, mkdir, open, readdir, readFile, rename, stat, unlink } fro
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { BackchannelError, LUMBRE_OAUTH_CALLBACK, LumbreBackchannel, isValidRequestId, validBackchannelSecret } from './lumbre-oauth-backchannel.js';
+import { MAIL_SCOPE, MAIL_SCOPE_HEADER } from './mail-scope.js';
 import { forgetAccountNotesSeen, pruneStaleAccountNotesSeen } from './notes.js';
 import { SUMEGO_PERSON_MESSAGES, exchangeFailure } from './sumego-messages.js';
 import { OidcError, SumegoOidcClient, loginConfigFromEnv } from './sumego-oidc.js';
@@ -940,6 +941,10 @@ function bindingFrom(req) {
         .map((part) => part.slice(SUMEGO_BINDING_COOKIE.length + 1));
     return values.length === 1 && /^[A-Za-z0-9_-]{43}$/.test(values[0]) ? values[0] : undefined;
 }
+/** El hash de un formulario anterior al aviso de Correo ya no autoriza el canje. */
+function sumegoConsentCsrfHash(csrf) {
+    return digest(`sumego-consent:${MAIL_SCOPE}:${csrf}`);
+}
 function validSumegoSubject(value) {
     if (!value || typeof value !== 'object')
         return false;
@@ -1559,7 +1564,10 @@ export class OAuthService {
         this.storeRead = options.storeRead;
         this.linkFile = options.linkFile ?? link;
         this.backchannelSecret = (options.backchannelSecret ?? process.env.LUMBRE_MCP_BACKCHANNEL_SECRET ?? '').trim();
-        this.mailEnabled = process.env.LUMBRE_MCP_MAIL_ENABLED === '1' && validBackchannelSecret(this.backchannelSecret);
+        this.mailEnabled =
+            process.env.LUMBRE_MCP_MAIL_ENABLED === '1' &&
+                process.env.LUMBRE_MCP_MAIL_SCOPE === MAIL_SCOPE &&
+                validBackchannelSecret(this.backchannelSecret);
         this.backchannel = options.backchannel ?? new LumbreBackchannel({
             baseUrl: options.lumbreAppBaseUrl ?? process.env.LUMBRE_APP_BASE_URL,
             secret: this.backchannelSecret,
@@ -2387,7 +2395,7 @@ export class OAuthService {
                 found.sumego = {
                     ...found.sumego,
                     phase: 'consent',
-                    csrfHash: digest(csrf),
+                    csrfHash: sumegoConsentCsrfHash(csrf),
                     idToken: encrypt(redeemed.idToken, key, sumegoContext('id-token', found, stateHash)),
                     subject,
                     issuedAt: redeemed.issuedAt,
@@ -2444,12 +2452,12 @@ export class OAuthService {
             referrerPolicy: 'same-origin',
             body: `<h1>¿Dar acceso a ${clientName} a tu Lumbre?</h1>` +
                 `<p>${clientName} podrá leer y cambiar tus tareas, proyectos y áreas de Lumbre en tu nombre, hasta que lo desconectes.</p>` +
-                (this.mailEnabled
-                    ? '<p>Correo queda desactivado. En Integraciones podrás autorizar cada buzón por separado. ' +
-                        'El asistente podrá leer mensajes y proponer cambios, respuestas, tareas o eventos que revisarás en Lumbre. ' +
-                        'Varias consultas pueden revelar gran parte del buzón. El asistente puede conservar esos datos según sus propias condiciones. ' +
-                        'Revocar el acceso no recupera lo ya entregado.</p>'
-                    : '') +
+                '<p>Esta autorización incluye los buzones personales que hayas activado o actives más adelante en ' +
+                'Ajustes → Correo → Acceso mediante MCP. Cada buzón que actives queda disponible para todas tus conexiones OAuth de Lumbre MCP, actuales y futuras.</p>' +
+                '<p>El asistente puede leer mensajes y proponer cambios de organización, borradores, tareas o eventos. ' +
+                'Tú revisas y confirmas las propuestas en Lumbre. El asistente no puede enviar correo.</p>' +
+                '<p>Varias consultas pueden revelar gran parte del buzón. El asistente puede conservar esos datos según sus propias condiciones. ' +
+                'Revocar el acceso no recupera lo ya entregado.</p>' +
                 '<dl>' +
                 `<dt>Aplicación</dt><dd>${clientName}</dd>` +
                 `<dt>Vuelve a</dt><dd>${escapeHtml(redirect.host)}</dd>` +
@@ -2504,7 +2512,7 @@ export class OAuthService {
                 if (!found ||
                     found.expiresAt <= this.now() ||
                     !matchesHash(found.sumego.bindingHash, digest(binding)) ||
-                    !matchesHash(found.sumego.csrfHash, digest(csrf))) {
+                    !matchesHash(found.sumego.csrfHash, sumegoConsentCsrfHash(csrf))) {
                     return false;
                 }
                 consumed = structuredClone(found);
@@ -3483,6 +3491,9 @@ export class OAuthService {
     /** Introspección inversa. Solo Lumbre pregunta por la familia, nunca por el
      * access de corta duración que presentó una herramienta antes de rotar. */
     async handleMailIntrospection(req, res, url) {
+        const scope = req.headersDistinct[MAIL_SCOPE_HEADER];
+        if (scope?.length !== 1 || scope[0] !== MAIL_SCOPE)
+            return json(res, 503, {});
         if (!this.mailEnabled)
             return json(res, 404, {});
         if (req.method !== 'POST')

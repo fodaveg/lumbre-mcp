@@ -3851,10 +3851,17 @@ describe('registro dinámico restringido: Mistral Vibe y el client público de V
 
 describe('Correo por OAuth', () => {
 	const path = '/oauth/mail/introspect';
-	const headers = { authorization: `Bearer ${BACKCHANNEL_SECRET}`, 'content-type': 'application/json' };
+	const mailScopeHeader = 'x-lumbre-mail-scope';
+	const version = { [mailScopeHeader]: 'mailbox-v1' };
+	const headers = {
+		authorization: `Bearer ${BACKCHANNEL_SECRET}`,
+		'content-type': 'application/json',
+		...version
+	};
 
 	beforeEach(() => {
 		vi.stubEnv('LUMBRE_MCP_MAIL_ENABLED', '1');
+		vi.stubEnv('LUMBRE_MCP_MAIL_SCOPE', 'mailbox-v1');
 	});
 
 	afterEach(() => {
@@ -3865,6 +3872,7 @@ describe('Correo por OAuth', () => {
 
 	async function introspect(url: string, credentialId: string) {
 		const response = await fetch(url + path, { method: 'POST', headers, body: JSON.stringify({ credentialId }) });
+		expect(response.headers.get(mailScopeHeader)).toBe('mailbox-v1');
 		expect(response.headers.get('cache-control')).toContain('no-store');
 		expect(response.status).toBe(200);
 		return response.json();
@@ -3873,7 +3881,9 @@ describe('Correo por OAuth', () => {
 	async function rpc(url: string, bearer: string, method: string, params = {}) {
 		const response = await fetch(url + '/mcp', {
 			method: 'POST',
-			headers: { ...headers, authorization: `Bearer ${bearer}`, accept: 'application/json, text/event-stream' },
+			headers: {
+				authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream'
+			},
 			body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
 		});
 		expect(response.headers.get('cache-control')).toContain('no-store');
@@ -3881,12 +3891,68 @@ describe('Correo por OAuth', () => {
 		return (await response.json()).result;
 	}
 
-	it('sin activación ni siquiera OAuth anuncia Correo o contesta introspecciones', async () => {
-		vi.stubEnv('LUMBRE_MCP_MAIL_ENABLED', undefined);
+	it.each([
+		['sin interruptor', undefined, 'mailbox-v1'],
+		['sin versión', '1', undefined],
+		['con versión incompatible', '1', 'legacy']
+	])('%s OAuth omite las herramientas de Correo y la introspección queda apagada', async (_label, enabled, scope) => {
+		vi.stubEnv('LUMBRE_MCP_MAIL_ENABLED', enabled);
+		vi.stubEnv('LUMBRE_MCP_MAIL_SCOPE', scope);
 		const url = await listen(new OAuthService({ stateDir: await newStateDir(), fetch: oauthFetch() }), 'https://app.lumbre.pro');
 		const { access } = await issueTokens(url);
 		expect(JSON.stringify(await rpc(url, access, 'tools/list'))).not.toContain('mail_read');
-		expect((await fetch(url + path, { method: 'POST', headers })).status).toBe(404);
+		const response = await fetch(url + path, { method: 'POST', headers });
+		expect(response.status).toBe(404);
+		expect(response.headers.get(mailScopeHeader)).toBe('mailbox-v1');
+		expect(await response.json()).toEqual({});
+	});
+
+	it('requiere también un secreto de canal válido con el interruptor y la versión correctos', () => {
+		expect(new OAuthService({ backchannelSecret: 'corto' }).mailEnabled).toBe(false);
+	});
+
+	it('rechaza la versión ausente, incompatible o repetida sin esperar el cuerpo', async () => {
+		const url = await listen(new OAuthService({ stateDir: await newStateDir(), fetch: oauthFetch() }));
+		for (const scope of [undefined, 'MAILBOX-V1', 'legacy', ['mailbox-v1', 'mailbox-v1']]) {
+			await new Promise<void>((resolve, reject) => {
+				const request = httpRequest(url + path, {
+					method: 'POST',
+					headers: {
+						authorization: headers.authorization, 'content-type': 'application/json', 'content-length': '256',
+						...(scope === undefined ? {} : { [mailScopeHeader]: scope })
+					}
+				}, (response) => {
+					let body = '';
+					response.setEncoding('utf8');
+					response.on('data', (chunk) => { body += chunk; });
+					response.on('end', () => {
+						try {
+							expect(response.statusCode).toBe(503);
+							expect(response.headers[mailScopeHeader]).toBe('mailbox-v1');
+							expect(response.headers['cache-control']).toBe('no-store');
+							expect(body).toBe('{}');
+							resolve();
+						} catch (error) {
+							reject(error);
+						} finally {
+							request.destroy();
+						}
+					});
+				});
+				request.once('error', reject);
+				request.setTimeout(3000, () => request.destroy(new Error('La introspección esperó un cuerpo incompatible')));
+				request.flushHeaders();
+			});
+		}
+	});
+
+	it('marca como versionado el error de origen antes del handler de introspección', async () => {
+		const url = await listen(new OAuthService({ stateDir: await newStateDir(), fetch: oauthFetch() }));
+		const response = await fetch(url + path, { method: 'POST', headers: { ...headers, origin: 'https://example.test' } });
+		expect(response.status).toBe(403);
+		expect(response.headers.get(mailScopeHeader)).toBe('mailbox-v1');
+		expect(response.headers.get('cache-control')).toBe('no-store');
+		await response.text();
 	});
 
 	it('exige secreto de canal, POST, JSON estricto y URL sin parámetros', async () => {
@@ -3899,11 +3965,13 @@ describe('Correo por OAuth', () => {
 				...request, headers: { ...headers, authorization: `Bearer ${secret}` }
 			});
 			expect(denied.status).toBe(401);
+			expect(denied.headers.get(mailScopeHeader)).toBe('mailbox-v1');
+			expect(denied.headers.get('cache-control')).toBe('no-store');
 			expect(await denied.json()).toEqual({});
 		}
 		expect((await fetch(url + path, { headers })).status).toBe(405);
 		expect((await fetch(url + path + '?id=1', request)).status).toBe(400);
-		expect((await fetch(url + path, { ...request, headers: { authorization: headers.authorization } })).status).toBe(400);
+		expect((await fetch(url + path, { ...request, headers: { ...version, authorization: headers.authorization } })).status).toBe(400);
 		for (const invalid of ['{', 'null', '{"credentialId":"x"}', JSON.stringify({ credentialId: CREDENTIAL_ID, userId: 'x' })]) {
 			expect((await fetch(url + path, { ...request, body: invalid })).status).toBe(400);
 		}
@@ -3985,7 +4053,7 @@ describe('Correo por OAuth', () => {
 			if (String(input).startsWith(url + '/')) return localFetch(input, init);
 			const path = new URL(String(input)).pathname;
 			requests.push(path);
-			if (path === '/api/mail/mcp') return Response.json({ code: 'unauthenticated' }, { status: 401 });
+			if (path === '/api/mail/mcp') return Response.json({ code: 'unauthenticated' }, { status: 401, headers: version });
 			if (path === '/api/tasks') return Response.json([]);
 			throw new Error('Ruta inesperada');
 		}) satisfies typeof fetch);
@@ -4015,8 +4083,8 @@ describe('Correo por OAuth', () => {
 		const localFetch = globalThis.fetch;
 		const mail = vi.fn(async () => {
 			await revokeFromClient(url, access);
-			return Response.json({ accounts: [{ id: randomUUID(), label: 'buzón privado' }] });
-		}).mockResolvedValueOnce(Response.json({ messages: [], truncated: false }));
+			return Response.json({ accounts: [{ id: randomUUID(), label: 'buzón privado' }] }, { headers: version });
+		}).mockResolvedValueOnce(Response.json({ messages: [], truncated: false }, { headers: version }));
 		vi.stubGlobal('fetch', (async (input, init) => {
 			if (String(input).startsWith(url + '/')) return localFetch(input, init);
 			return mail();
