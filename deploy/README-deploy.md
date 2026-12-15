@@ -311,6 +311,46 @@ dos siguen refrescando y resolviendo con el otro, y el back-channel logout de
 Sumego se sigue atendiendo con `lumbre`. Con Sumego caído solo fallan las
 conexiones nuevas; `/mcp`, `/token` y `/revoke` no le preguntan nada.
 
+### Transición al acceso a Correo por buzón
+
+El [modelo por buzón](../README.md#correo-personal-opcional-solo-oauth-remoto)
+requiere `LUMBRE_MCP_MAIL_ENABLED=1` y `LUMBRE_MCP_MAIL_SCOPE=mailbox-v1`
+en **Lumbre y el relé**, con el origen oficial. La segunda variable está
+ausente por defecto. El modelo anterior solo comprueba
+`LUMBRE_MCP_MAIL_ENABLED` y puede estar activo.
+
+El relé llama a `POST /api/mail/mcp` con la credencial dedicada. Lumbre llama a
+`POST /oauth/mail/introspect` con el secreto del canal como Bearer. Ambas rutas
+requieren `X-Lumbre-Mail-Scope: mailbox-v1` en la petición y en todas las
+respuestas, incluidos los errores. La introspección conserva el cuerpo
+`{"credentialId":"<uuid>"}` y devuelve `{"active":true}` o `{"active":false}`
+cuando comprueba la vigencia. Si la cabecera falta o difiere, se falla cerrado
+con un `503` genérico y `Cache-Control: no-store`. El consumidor descarta una
+respuesta incompatible y la introspección se trata como `unknown`
+(vigencia sin verificar). No hay reintento automático ni entrega de datos.
+
+1. Coordina la ventana con la sesión responsable de Lumbre. **Antes de migrar o
+   volver atrás**, desactiva el acceso MCP a Correo en ambos servicios y
+   comprueba que hayan terminado las peticiones de correo en curso en ambos
+   extremos. Mantén el acceso apagado durante el cambio, incluidas las versiones
+   intermedias. Durante toda la transición, incluso con Correo apagado, cada
+   conexión OAuth nueva debe recibir un aviso previo sobre el acceso a los
+   buzones habilitados ahora o después. El relé muestra ese aviso también con
+   login de Sumego, que omite la pantalla de consentimiento de Lumbre.
+2. Aplica la migración de Lumbre y el cambio coordinado de los dos servicios.
+   La selección por buzón empieza vacía, se invalidan los permisos anteriores y
+   se cancelan sus propuestas pendientes. Informa de que hay que volver a elegir
+   los buzones. Una vuelta atrás debe conservar esa invalidación, incluidas las
+   concesiones retiradas. Deja Correo apagado si la versión anterior o sus
+   clientes pueden recuperar o ampliar acceso.
+3. Antes de habilitar, comprueba ambos servicios con personas, conexiones y
+   mensajes sintéticos. Cubre la denegación inicial, el cliente antiguo, las
+   cabeceras incompatibles, la revocación en curso, la migración y la vuelta
+   atrás. Verifica los ajustes por buzón y la revisión de propuestas. Actualiza
+   la política de privacidad y el registro de tratamiento para cubrir la
+   entrega de datos al cliente externo. Verifica los avisos previos a la
+   autorización OAuth con ambos proveedores de inicio de sesión.
+
 ## Publicar una versión nueva
 
 Desde el 8 nov 2026 la imagen se despliega **por el registro de imágenes del
@@ -373,6 +413,9 @@ ssh lumbre-arm 'cd /srv/lumbre-mcp && set -a && . ./.env && set +a && \
 ```
 
 ### Vuelta atrás
+
+Para una versión que cruza el cambio de modelo de Correo, sigue primero la
+[transición por buzón](#transición-al-acceso-a-correo-por-buzón).
 
 ```bash
 ./deploy/publicar.sh --anterior          # la imagen que corría antes de la actual
