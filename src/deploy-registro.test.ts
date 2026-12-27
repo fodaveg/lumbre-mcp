@@ -52,7 +52,8 @@ const SECRETS = '/srv/lumbre-mcp.env';
 
 /**
  * `docker` falso: apunta "$*" en $FAKE_LOG y responde según FAKE_*. El registro da
- * FAKE_DIGEST a cualquier etiqueta y tiene todas las huellas; tras el build,
+ * FAKE_DIGEST a cualquier etiqueta y tiene todas las huellas (si miente también en
+ * eso, contesta FAKE_ANSWERED_DIGEST); tras el build,
  * FAKE_BUILD_DIGEST va a `--metadata-file` y FAKE_LOCAL_DIGEST a los RepoDigests.
  */
 const FAKE_DOCKER = `#!/usr/bin/env bash
@@ -121,7 +122,7 @@ case "$1" in
       echo "ERROR: $last: not found" >&2; exit 1
     fi
     case "$fmt" in
-      *Digest*) case "$last" in *@sha256:*) echo "\${last#*@}" ;; *) echo "$FAKE_DIGEST" ;; esac ;;
+      *Digest*) case "$last" in *@sha256:*) echo "\${FAKE_ANSWERED_DIGEST:-\${last#*@}}" ;; *) echo "$FAKE_DIGEST" ;; esac ;;
       *json*) [ -n "\${FAKE_JSON_RC:-}" ] && exit "$FAKE_JSON_RC"; echo "\${FAKE_IMAGE_JSON:-}" ;;
     esac
     exit 0 ;;
@@ -545,6 +546,13 @@ describe('publicar.sh de punta a punta (docker, ssh, npm y node falsos)', () => 
 		expect(lines(`${fakeLog}.gate`)).toEqual([]);
 		expect(built()).toBe(false);
 		expect(sentScript()).toContain(`release_main apply /srv/lumbre-mcp mcp ${VAR} ${REF_B}`);
+		expect(sentScript()).not.toContain(FOREIGN_DIGEST);
+	});
+
+	it('el registro contesta otra huella al preguntarle por la conocida: se despliega la conocida', () => {
+		const r = deploy([], { ...deployed(REF_B), FAKE_ANSWERED_DIGEST: FOREIGN_DIGEST });
+		expect(r.code, r.stderr).toBe(0);
+		expect(sentScript()).toContain(`mcp ${VAR} ${REF_B} ${head} desplegar`);
 		expect(sentScript()).not.toContain(FOREIGN_DIGEST);
 	});
 

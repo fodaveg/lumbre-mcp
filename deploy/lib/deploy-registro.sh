@@ -212,11 +212,13 @@ digest_from_metadata() {
   echo "$d"
 }
 
-# registry_digest <ref con etiqueta o huella>
-# La huella que el registro dice que tiene. Códigos: 0 la imprime, 3 no existe,
-# 1 no se pudo consultar (mensaje a stderr). Solo lee del registro.
-registry_digest() {
-  local ref="$1" errf digest msg
+# registry_lookup <ref con etiqueta o huella> <plataforma>
+# Pregunta al registro por la imagen. Códigos: 0 existe para esa plataforma
+# (imprime su huella), 3 no existe, 4 existe pero para otra plataforma, 1 no se
+# pudo consultar o no se pudo comprobar la plataforma (mensaje a stderr; NO se
+# reutiliza). Solo lee del registro.
+registry_lookup() {
+  local ref="$1" platform="$2" errf digest json msg
   errf="$(mktemp)" || return 1
   if ! digest="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref" 2>"$errf")"; then
     msg="$(cat "$errf")"
@@ -234,17 +236,6 @@ registry_digest() {
     echo "ERROR: el registro devolvió una huella rara para $ref: '$digest'." >&2
     return 1
   fi
-  echo "$digest"
-}
-
-# registry_lookup <ref con etiqueta o huella> <plataforma>
-# Pregunta al registro por la imagen. Códigos: 0 existe para esa plataforma
-# (imprime su huella), 3 no existe, 4 existe pero para otra plataforma, 1 no se
-# pudo consultar o no se pudo comprobar la plataforma (mensaje a stderr; NO se
-# reutiliza). Solo lee del registro.
-registry_lookup() {
-  local ref="$1" platform="$2" digest json
-  digest="$(registry_digest "$ref")" || return $?
   json="$(docker buildx imagetools inspect --format '{{json .Image}}' "$ref" 2>/dev/null)" || {
     echo "ERROR: no se pudo leer la configuración de $ref para comprobar su plataforma; no se reutiliza." >&2
     return 1
@@ -298,7 +289,7 @@ deploy_require_head_on_main() {
 # deploy_require_node: falla con un mensaje claro si no hay npm para construir.
 deploy_require_node() {
   command -v npm >/dev/null 2>&1 && return 0
-  echo "ERROR: hay que construir la imagen y en esta máquina no hay Node/npm. Despliega desde una máquina con Node, o sube antes la imagen de este commit desde el Mac." >&2
+  echo "ERROR: hay que construir la imagen y en esta máquina no hay Node/npm. Despliega desde una máquina con Node, o despliégala desde el Mac." >&2
   return 1
 }
 
@@ -362,7 +353,7 @@ deploy_remote() {
   printf '%s\n' "$script" | ssh "$SSH_HOST" bash -s
 }
 
-# trusted_image comprobar|apuntar|buscar <argumentos…>
+# trusted_image comprobar|apuntar|buscar|contesta <argumentos…>
 # Qué huella es de fiar sin preguntárselo al registro. El contrato, en la
 # cabecera de `huella-imagen.sh`.
 trusted_image() {
@@ -550,7 +541,7 @@ deploy_head() {
 
   digest="$(deploy_trusted_digest "$repo" "$tagname" "$platform")" || rc=$?
   # Con el registro caído se para antes del gate: de la etiqueta solo importa que conteste.
-  [ "$rc" != 3 ] || registry_digest "$tag" >/dev/null || [ $? = 3 ] || rc=1
+  [ "$rc" != 3 ] || trusted_image contesta "$tag" || rc=1
   case "$rc" in
     0)
       echo "==> La imagen tiene huella conocida y está en el registro ($digest): se REUTILIZA, sin gate ni build."
