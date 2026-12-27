@@ -20,8 +20,10 @@
 #
 # Modelo (detalle en deploy/README-deploy.md, «Publicar una versión nueva»):
 #   - La imagen de un commit se construye UNA vez y se sube al registro
-#     (`$DEPLOY_REGISTRY/<imagen>:<sha completo>`). Si ya está, el deploy no
-#     repite gate ni build: despliega esa misma imagen desde cualquier máquina.
+#     (`$DEPLOY_REGISTRY/<imagen>:<sha completo>`). La etiqueta no decide nada:
+#     quien controle el registro la puede mover. El deploy no repite gate ni
+#     build solo si conoce la HUELLA de ese commit, porque ya corrió en el server
+#     o porque esta máquina la apuntó al construirla (`trusted_image`, HOU-13).
 #   - Producción solo desde `main`: el HEAD tiene que estar en origin/main.
 #   - El server despliega por HUELLA (`repo@sha256:…`) escrita en su `.env`, y
 #     guarda historial para volver atrás (deploy/lib/remote-release.sh).
@@ -47,6 +49,10 @@ DEPLOY_REMOTE="${DEPLOY_REMOTE:-origin}"
 DEPLOY_BRANCH="${DEPLOY_BRANCH:-main}"
 # Delimitador del compose.yml dentro del script que viaja por SSH.
 DEPLOY_COMPOSE_EOF="__DEPLOY_COMPOSE_FIN__"
+# Pieza común a los productos que dice qué huella es de fiar (repo dashboard_agents).
+HUELLA_IMAGEN="${HUELLA_IMAGEN:-$HOME/code/dashboard_agents/scripts/huella-imagen.sh}"
+# `historial` devuelve 20 líneas si no se le dice cuántas: esto es «todas».
+DEPLOY_HISTORY_LINES=100000
 
 # deploy_usage <comando>: ayuda de las opciones.
 deploy_usage() {
@@ -56,12 +62,13 @@ Uso: $cmd [opción]
 
   (sin opción)        Despliega el HEAD. Exige árbol limpio y el HEAD dentro de
                       '$DEPLOY_REMOTE/$DEPLOY_BRANCH'. Si la imagen de ese commit
-                      ya está en el registro la reutiliza; si no, la construye y
-                      la sube.
+                      ya corrió en el server o se construyó aquí la reutiliza;
+                      si no, la construye y la sube.
   --anterior          Vuelve a la imagen que corría antes de la actual (sin gate
                       ni build). Dos seguidas alternan entre las dos últimas.
-  --version <sha>     Despliega la imagen de ese commit, que tiene que estar ya
-                      en el registro (sin gate ni build).
+  --version <sha>     Despliega la imagen de ese commit, que tiene que haber
+                      corrido ya en el server o haberse construido en esta
+                      máquina (sin gate ni build).
   --historial         Enseña el historial de despliegues del server.
   --dry-run           Ensayo en seco: dice qué haría sin tocar el server ni el
                       registro. También con DEPLOY_DRY_RUN=1.
@@ -205,13 +212,11 @@ digest_from_metadata() {
   echo "$d"
 }
 
-# registry_lookup <ref con etiqueta o huella> <plataforma>
-# Pregunta al registro por la imagen. Códigos: 0 existe para esa plataforma
-# (imprime su huella), 3 no existe, 4 existe pero para otra plataforma, 1 no se
-# pudo consultar o no se pudo comprobar la plataforma (mensaje a stderr; NO se
-# reutiliza). Solo lee del registro.
-registry_lookup() {
-  local ref="$1" platform="$2" errf digest json msg
+# registry_digest <ref con etiqueta o huella>
+# La huella que el registro dice que tiene. Códigos: 0 la imprime, 3 no existe,
+# 1 no se pudo consultar (mensaje a stderr). Solo lee del registro.
+registry_digest() {
+  local ref="$1" errf digest msg
   errf="$(mktemp)" || return 1
   if ! digest="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref" 2>"$errf")"; then
     msg="$(cat "$errf")"
@@ -229,6 +234,17 @@ registry_lookup() {
     echo "ERROR: el registro devolvió una huella rara para $ref: '$digest'." >&2
     return 1
   fi
+  echo "$digest"
+}
+
+# registry_lookup <ref con etiqueta o huella> <plataforma>
+# Pregunta al registro por la imagen. Códigos: 0 existe para esa plataforma
+# (imprime su huella), 3 no existe, 4 existe pero para otra plataforma, 1 no se
+# pudo consultar o no se pudo comprobar la plataforma (mensaje a stderr; NO se
+# reutiliza). Solo lee del registro.
+registry_lookup() {
+  local ref="$1" platform="$2" digest json
+  digest="$(registry_digest "$ref")" || return $?
   json="$(docker buildx imagetools inspect --format '{{json .Image}}' "$ref" 2>/dev/null)" || {
     echo "ERROR: no se pudo leer la configuración de $ref para comprobar su plataforma; no se reutiliza." >&2
     return 1
@@ -346,10 +362,39 @@ deploy_remote() {
   printf '%s\n' "$script" | ssh "$SSH_HOST" bash -s
 }
 
+# trusted_image comprobar|apuntar|buscar <argumentos…>
+# Qué huella es de fiar sin preguntárselo al registro. El contrato, en la
+# cabecera de `huella-imagen.sh`.
+trusted_image() {
+  if [ ! -f "$HUELLA_IMAGEN" ]; then
+    echo "ERROR: falta $HUELLA_IMAGEN: sin él no se sabe qué imagen es de fiar." >&2
+    echo "       Clona o actualiza git@git.dualhand.com:fodaveg/dashboard_agents.git en ~/code/dashboard_agents." >&2
+    return 1
+  fi
+  bash "$HUELLA_IMAGEN" "$@"
+}
+
+# deploy_trusted_digest <repo> <etiqueta> <plataforma>
+# Imprime la huella que se puede desplegar sin construir: la que ya corrió en el
+# server o la que apuntó esta máquina, si sigue en el registro. Códigos: los de
+# registry_lookup; 3 es también que no se conoce ninguna.
+deploy_trusted_digest() {
+  local repo="$1" tagname="$2" platform="$3" history digest
+  history="$(deploy_remote historial "$REMOTE_DIR" "$DEPLOY_SERVICE" "$DEPLOY_HISTORY_LINES")" || {
+    echo "ERROR: no se pudo leer el historial de $DEPLOY_SERVICE en $SSH_HOST." >&2
+    return 1
+  }
+  digest="$(printf '%s\n' "$history" | trusted_image buscar "$repo" "$tagname" "$platform")" || return $?
+  registry_lookup "$repo@$digest" "$platform" >/dev/null || return $?
+  echo "$digest"
+}
+
 # deploy_build_push <repo> <etiqueta completa> <plataforma> <sha>
 # Construye la imagen para la plataforma del server, la sube al registro e
-# imprime su huella, leída de `buildx --metadata-file` y comprobada contra el
-# registro (que existe para esa plataforma).
+# imprime su huella, leída de `buildx --metadata-file`, comprobada contra el
+# Docker local (en el Mac, buildx se la pregunta al registro, que podría
+# contestar con otra) y contra el registro (que existe para esa plataforma). La
+# deja apuntada para poder reutilizarla: solo se construye con el gate en verde.
 deploy_build_push() {
   local repo="$1" tag="$2" platform="$3" sha="$4" meta digest
   meta="$(mktemp)" || return 1
@@ -368,10 +413,13 @@ deploy_build_push() {
     return 1
   }
   rm -f "$meta"
+  trusted_image comprobar "$tag" "$digest" || return 1
   registry_lookup "$repo@$digest" "$platform" >/dev/null || {
     echo "ERROR: el registro no tiene $repo@$digest para $platform tras el push." >&2
     return 1
   }
+  trusted_image apuntar "$repo" "${tag##*:}" "$platform" "$digest" ||
+    echo "AVISO: no se pudo apuntar la huella de $tag; el próximo deploy de este commit la reconstruirá." >&2
   echo "$digest"
 }
 
@@ -448,25 +496,25 @@ deploy_rollback() {
   deploy_remote --con-compose "$rev" anterior "$REMOTE_DIR" "$DEPLOY_SERVICE" "$DEPLOY_ENV_VAR" || return 1
 }
 
-# deploy_version: --version <sha>; la imagen tiene que estar en el registro.
+# deploy_version: --version <sha>; la huella de la imagen tiene que ser conocida.
 deploy_version() {
-  local sha platform tagname tag digest rc=0 ref rev
+  local sha platform tagname digest rc=0 ref rev
+  local repo="$DEPLOY_REGISTRY/$DEPLOY_IMAGE"
   sha="$(git rev-parse --verify --quiet "${DEPLOY_VERSION}^{commit}")" || {
     echo "ERROR: no conozco el commit '$DEPLOY_VERSION' en este repo (¿git fetch?)." >&2
     return 1
   }
   platform="$(resolve_docker_platform "$SSH_HOST")" || return 1
   tagname="$(deploy_tag_for_commit "$sha")" || return 1
-  tag="$DEPLOY_REGISTRY/$DEPLOY_IMAGE:$tagname"
-  echo "==> $DEPLOY_SERVICE en la versión ${sha:0:12} ($tag, $platform)…"
-  digest="$(registry_lookup "$tag" "$platform")" || rc=$?
+  echo "==> $DEPLOY_SERVICE en la versión ${sha:0:12} ($repo:$tagname, $platform)…"
+  digest="$(deploy_trusted_digest "$repo" "$tagname" "$platform")" || rc=$?
   if [ "$rc" = 3 ]; then
-    echo "ERROR: $tag no está en el registro. --version solo despliega imágenes ya construidas; para construirla, despliega desde un checkout de ese commit." >&2
+    echo "ERROR: no consta la huella de $repo:$tagname (ni en el historial de $SSH_HOST ni en el apunte de esta máquina), o ya no está en el registro. --version solo despliega imágenes que ya corrieron o que se construyeron aquí; para construirla, despliega desde un checkout de ese commit." >&2
     return 1
   elif [ "$rc" != 0 ]; then
     return 1
   fi
-  ref="$DEPLOY_REGISTRY/$DEPLOY_IMAGE@$digest"
+  ref="$repo@$digest"
   rev="$(deploy_main_rev)" || return 1
   if [ "$DEPLOY_DRY_RUN" = 1 ]; then
     echo "==> ENSAYO EN SECO: no se toca nada."
@@ -500,18 +548,20 @@ deploy_head() {
     echo "==> El deploy real PARARÍA aquí (ver los ERROR de arriba). Sigue el ensayo para enseñar el resto."
   fi
 
-  digest="$(registry_lookup "$tag" "$platform")" || rc=$?
+  digest="$(deploy_trusted_digest "$repo" "$tagname" "$platform")" || rc=$?
+  # Con el registro caído se para antes del gate: de la etiqueta solo importa que conteste.
+  [ "$rc" != 3 ] || registry_digest "$tag" >/dev/null || [ $? = 3 ] || rc=1
   case "$rc" in
     0)
-      echo "==> La imagen ya está en el registro ($digest): se REUTILIZA, sin gate ni build."
+      echo "==> La imagen tiene huella conocida y está en el registro ($digest): se REUTILIZA, sin gate ni build."
       ref="$repo@$digest"
       ;;
     3)
-      echo "==> La imagen no está en el registro: se CONSTRUYE y se sube."
+      echo "==> La imagen no tiene huella conocida en el registro (ni en el historial del server ni en el apunte de esta máquina): se CONSTRUYE y se sube."
       if [ "$DEPLOY_DRY_RUN" = 1 ]; then
         deploy_build_steps
         echo "    docker buildx build --platform $platform -t $tag --metadata-file <tmp> --push $DEPLOY_CONTEXT"
-        echo "    huella de --metadata-file, comprobada en el registro"
+        echo "    huella de --metadata-file, comprobada en el Docker local y en el registro, y apuntada"
         ref="$repo@<huella que devuelva el registro tras el push>"
       else
         deploy_prepare_build || return 1
@@ -522,7 +572,7 @@ deploy_head() {
       ;;
     *)
       if [ "$DEPLOY_DRY_RUN" = 1 ]; then
-        echo "==> El deploy real PARARÍA aquí: no se pudo consultar el registro (ver arriba)."
+        echo "==> El deploy real PARARÍA aquí: no se pudo consultar el historial o el registro (ver arriba)."
         ref="$repo@<desconocida>"
       else
         return 1

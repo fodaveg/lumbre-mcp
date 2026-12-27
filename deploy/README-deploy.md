@@ -361,7 +361,7 @@ este repo ni construye nada: baja la imagen.
 ```bash
 ./deploy/publicar.sh                  # despliega el HEAD
 ./deploy/publicar.sh --anterior       # vuelve a la imagen anterior (sin gate ni build)
-./deploy/publicar.sh --version <sha>  # despliega la imagen de ese commit (ya en el registro)
+./deploy/publicar.sh --version <sha>  # despliega la imagen de ese commit (ya corrió, o se construyó aquí)
 ./deploy/publicar.sh --historial      # historial de despliegues del server
 ./deploy/publicar.sh --dry-run        # ensayo en seco: dice qué haría
 ```
@@ -371,22 +371,29 @@ Sirve igual desde el Mac que desde Fedora. Requisitos:
 - `docker login git.dualhand.com` en la máquina que publica, con un token de
   **escritura** (Mac y Fedora). En el server, `docker login` de **solo
   lectura** (para el `docker pull`). El script no crea ni pide credenciales.
-- Fedora no necesita Node si la imagen del commit ya está en el registro.
+- El clon de `dashboard_agents` en `~/code/dashboard_agents`: su `scripts/huella-imagen.sh` dice
+  qué huella es de fiar (HOU-13). Sin él, el deploy para y dice qué clonar.
+- Fedora no necesita Node si la imagen del commit ya corrió en el server.
   Construirla (primer deploy de un commit) exige Node y `node_modules` (`npm ci`).
 
 ### Deploy normal del HEAD
 
 1. Exige árbol limpio (`git status --porcelain` vacío) y el HEAD contenido en
    `origin/main` tras un `git fetch`: producción solo sale de `main`.
-2. Pregunta al registro (`docker buildx imagetools inspect`) por
-   `git.dualhand.com/fodaveg/lumbre-mcp:<sha completo>` para la arquitectura
-   del server (`linux/arm64`, por `ssh lumbre-arm uname -m`):
-   - **Ya está** → se reutiliza SIN gate ni build.
-   - **No está** → recompila `dist/` y aborta si no coincide con lo commiteado
+2. Busca la huella conocida de la imagen de ese commit: la que ya corrió en el
+   server (`despliegues.log`) o la que esta máquina apuntó al construirla
+   (`<git-common-dir>/imagenes-construidas.tsv`). La etiqueta
+   `git.dualhand.com/fodaveg/lumbre-mcp:<sha completo>` no decide nada: quien
+   controle el Forgejo la puede mover a otra imagen.
+   - **Se conoce, y está en el registro para la arquitectura del server**
+     (`linux/arm64`, por `ssh lumbre-arm uname -m`) → se reutiliza SIN gate ni build.
+   - **No se conoce, o ya no está** → recompila `dist/` y aborta si no coincide con lo commiteado
      (la imagen copia `dist/` tal cual, sin compilar), pasa el gate del repo
      (`npm test`: typecheck + vitest), `docker buildx build --platform
      linux/arm64 --push` y lee la huella de `--metadata-file`, que comprueba
-     contra el registro.
+     contra el Docker local (en el Mac, buildx se la pregunta al registro) y
+     contra el registro, y la apunta. Si no es la construida aquí, para sin
+     tocar el server.
    - **Registro caído o sin credenciales** → para ANTES del gate; no hay vía
      alternativa.
 3. En el server (`/srv/lumbre-mcp`), con un candado `flock` (un deploy a la
@@ -419,7 +426,7 @@ Para una versión que cruza el cambio de modelo de Correo, sigue primero la
 
 ```bash
 ./deploy/publicar.sh --anterior          # la imagen que corría antes de la actual
-./deploy/publicar.sh --version <sha>     # la de un commit concreto (en el registro)
+./deploy/publicar.sh --version <sha>     # la de un commit que ya corrió o que se construyó aquí
 ```
 
 Sin gate ni build, con el mismo candado, `up --wait` y línea de historial.
